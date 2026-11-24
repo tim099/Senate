@@ -157,6 +157,31 @@ public static partial class SelfTest
                 Expect(t2.State == TaskSyncState.Pending && t2.Lines.Any(l => l.Contains("正被另一個")), $"⑫ 鎖被拿著應回 pending：{t2.StateWord}｜{string.Join(" / ", t2.Lines)}");
             }
 
+            // ⑭ 延後推送（後台頁排隊連寫，Tim 2026-11-24）：A 連寫兩則只提交不推、第二則不再抓遠端；
+            //    這時 B 推了一則 ⇒ A 的 PushNow 鎖外推被拒 ⇒ 退回有鎖的同步（rebase）⇒ 三則都在遠端
+            SenateTaskRepoSync.Sync(A, aTarget, iAllowReplay: false);
+            var p1 = SenateTaskRepoSync.RunWrite(A, aTarget, "comment", "Template", new Dictionary<string, string> { ["index"] = "3", ["body"] = "延後一" },
+                iPush: false, iPullEverySec: SenateTaskRepoSync.PullEverySec);
+            var p2 = SenateTaskRepoSync.RunWrite(A, aTarget, "comment", "Template", new Dictionary<string, string> { ["index"] = "3", ["body"] = "延後二" },
+                iPush: false, iPullEverySec: SenateTaskRepoSync.PullEverySec);
+            Expect(p1.Sync.State == TaskSyncState.Pending && p1.Sync.Deferred && p2.Sync.Deferred && p1.Result.ExitCode == 0 && p2.Result.ExitCode == 0,
+                $"⑭ 延後應 pending＋Deferred：{p1.Sync.StateWord}/{p2.Sync.StateWord}｜{string.Join(" / ", p2.Sync.Lines)}");
+            Expect(p2.Sync.Lines.Any(l => l.Contains("不再抓")), $"⑭ 第二筆應在節流內不抓遠端：{string.Join(" / ", p2.Sync.Lines)}");
+            Expect(!RemoteFile(3).Contains("延後一") && !RemoteFile(3).Contains("延後二"), "⑭ 延後的還沒推就到遠端了");
+            var p3 = W(B, true, "comment", ("index", "4"), ("body", "B 趁空推的"));
+            var p4 = SenateTaskRepoSync.PushNow(A, aTarget);
+            Expect(p4.State == TaskSyncState.Pushed && p4.Lines.Any(l => l.Contains("鎖外推沒成")),
+                $"⑭ 被拒後應退回有鎖同步並推上：{p4.StateWord}｜{string.Join(" / ", p4.Lines)}");
+            Expect(RemoteFile(3).Contains("延後一") && RemoteFile(3).Contains("延後二") && RemoteFile(4).Contains("B 趁空推的"), "⑭ 遠端少了延後的兩則或 B 的那則");
+            // ⑮ 反向對照：沒東西要推 ⇒ UpToDate、不碰遠端
+            var p5 = SenateTaskRepoSync.PushNow(A, aTarget);
+            Expect(p5.State == TaskSyncState.UpToDate, $"⑮ 沒東西要推應 up_to_date：{p5.StateWord}｜{string.Join(" / ", p5.Lines)}");
+            // ⑮b 鎖外推本身（遠端沒動 ⇒ 第一推就成，不走退回）
+            var p6 = SenateTaskRepoSync.RunWrite(A, aTarget, "comment", "Template", new Dictionary<string, string> { ["index"] = "3", ["body"] = "延後三" }, iPush: false);
+            var p7 = SenateTaskRepoSync.PushNow(A, aTarget);
+            Expect(p6.Sync.Deferred && p7.State == TaskSyncState.Pushed && !p7.Lines.Any(l => l.Contains("鎖外推沒成")) && RemoteFile(3).Contains("延後三"),
+                $"⑮b 遠端沒動時應鎖外一推就成：{p7.StateWord}｜{string.Join(" / ", p7.Lines)}");
+
             // ⑬ 入口 `task` 全程（sync.tasks 開著 ⇒ 在本行程寫＋推，不交給 Server）—— 設定換成淨室這一份、酒館閘拿掉（不發真的通知）
             var aSavedProvider = SenateConfigSource.Provider;
             var aSavedGate = SCP.Core.Letters.SCP_TavernPostGatewayHost.Factory;
@@ -175,6 +200,22 @@ public static partial class SelfTest
                 Expect(e2e.ExitCode == 0 && V("sync") == "pushed" && e2e.Lines.Any(l => l.Contains("本機 CLI")),
                     $"⑬ 入口應在本行程寫＋推：exit={e2e.ExitCode} sync={V("sync")}｜{string.Join(" / ", e2e.Lines.Take(6))}");
                 Expect(FindTitle("經入口開的單") > 0, "⑬ 遠端沒有經入口開的那張");
+
+                // ⑯ 入口 push=later：寫完只提交、通知交回（notify_deferred＋notices_json）⇒ FinishDeferred 推上去再發
+                int aE2e = FindTitle("經入口開的單");
+                var d1x = SCP.Core.Cmd.SCP_CmdRegistry.Dispatch("task", new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["op"] = "comment", ["persona"] = "Template", ["data_root"] = A, ["index"] = aE2e.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ["body"] = "入口延後的留言", ["push"] = "later", ["pull_every"] = "60",
+                });
+                string V2(string k) => d1x.Values.LastOrDefault(kv => kv.Key == k).Value ?? "";
+                Expect(d1x.ExitCode == 0 && V2("push_deferred") == "1" && V2("notify_deferred") == "1" && V2("notices_json").Contains("comment", StringComparison.Ordinal)
+                       && V2("notify_sent").Length == 0,
+                    $"⑯ push=later 應延後推與通知：exit={d1x.ExitCode} push_deferred={V2("push_deferred")} notify_deferred={V2("notify_deferred")} sent={V2("notify_sent")}｜{V2("notices_json")}");
+                Expect(!RemoteFile(aE2e).Contains("入口延後的留言"), "⑯ push=later 卻已經推上遠端");
+                List<string> aFin = Cmd_Task.FinishDeferred(A, "Template", new List<(string, string)> { ("Template", V2("notices_json")) });
+                Expect(aFin.Any(l => l.Contains("已推上")) && aFin.Any(l => l.Contains("沒有登記發文閘")) && RemoteFile(aE2e).Contains("入口延後的留言"),
+                    $"⑯ FinishDeferred 應推上去再發（淨室沒有發文閘 ⇒ 說沒發）：{string.Join(" / ", aFin)}");
             }
             finally
             {
@@ -184,7 +225,8 @@ public static partial class SelfTest
 
             return new CheckRow(aName,
                 aFail.Count == 0 ? "clone／commit＋push／撞號改號 0003→0004／同張留言兩則都在／不同張 rebase／同張整段改擋下＋通知＋備份／沒設遠端只寫本機／clone 不下來不長空板"
-                                   + "／Server 那一側只寫檔、下次 CLI 同步推上去／Server 那一側沒 clone 擋下／讀單前節流／鎖被拿著回 pending／入口在本行程寫＋推 全對"
+                                   + "／Server 那一側只寫檔、下次 CLI 同步推上去／Server 那一側沒 clone 擋下／讀單前節流／鎖被拿著回 pending／入口在本行程寫＋推"
+                                   + "／延後推送（連寫只提交、被拒退回有鎖同步、沒東西不推、鎖外一推就成）／入口 push=later ⇒ FinishDeferred 推上再發 全對"
                                  : string.Join("；", aFail),
                 aFail.Count == 0 ? CheckResult.Pass : CheckResult.Fail);
         }

@@ -109,6 +109,7 @@ public class Cmd_TaskWrite : ServerDelegateCmd
         aResult.AddValue("headline", r.Headline);
         foreach (var kv in r.Values) aResult.AddValue(kv.Key, kv.Value);
         aResult.AddValue("sync", aSync.StateWord);
+        if (aSync.Deferred) aResult.AddValue("push_deferred", "1");
         if (aSync.ConflictFile.Length > 0) aResult.AddValue("sync_conflict_file", aSync.ConflictFile);
         aResult.AddValue("notices_json", JsonSerializer.Serialize(
             r.Notices.Concat(aSync.Notices)

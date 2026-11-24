@@ -99,6 +99,9 @@ public sealed class Cmd_Task : SCP_Cmd
                 new SCP_CmdArgSpec("persona", "動手的人。⚠ **一律顯式**（時間線與署名是它）", iRequired: true),
                 new SCP_CmdArgSpec("data_root", "直接指定 AgentCommands 資料根（給了就不解析 project；commit／晚安這類已經知道資料根的呼叫端用）"),
                 new SCP_CmdArgSpec("timeout", "等任務寫入端回執的秒數（預設 60）"),
+                new SCP_CmdArgSpec("push", "now（預設）｜later ＝ 寫完在本機提交就回來：推送與酒館通知交給呼叫端（回 `notices_json`、`notify_deferred=1`，"
+                    + "之後叫 `Cmd_Task.FinishDeferred`）—— 給後台頁排隊連寫用，⛔ agent 不帶（不帶 ⇒ 通知沒人發）", iChoices: new[] { "now", "later" }),
+                new SCP_CmdArgSpec("pull_every", "秒：距上次抓遠端不到這麼久就不抓（排隊連寫時只抓第一筆）。create 一律照抓（配號要看到遠端最新號碼）"),
             };
             foreach (var (n, d) in OpArgs) aSpecs.Add(new SCP_CmdArgSpec(n, d));
             return aSpecs;
@@ -184,8 +187,10 @@ public sealed class Cmd_Task : SCP_Cmd
         string aTimeout = iArgs.Get("timeout").Trim();
         if (aRoute.Remote)
             return WriteOnTaskServer(aRoute, aDataRoot, aOp, aPersona, aOpArgs, aTimeout, aPayload, aPre, aStartedSession, aResult);
+        bool aLater = iArgs.Get("push").Trim() == "later";
+        int aPullEvery = aOp != "create" && int.TryParse(iArgs.Get("pull_every").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int pe) && pe > 0 ? pe : 0;
         SCP_CmdResult aWrite = aSyncTarget != null
-            ? WriteHere(aDataRoot, aSyncTarget, aOp, aPersona, aOpArgs)
+            ? WriteHere(aDataRoot, aSyncTarget, aOp, aPersona, aOpArgs, !aLater, aPullEvery)
             : SCP_CmdRegistry.Dispatch("task-write", new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["data_root"] = aDataRoot,
@@ -225,11 +230,19 @@ public sealed class Cmd_Task : SCP_Cmd
         if (aWrite.ExitCode != 0 && aStartedSession) { string rb = RollbackCodingSession(aDataRoot, aPersona); aReport.AppendLine(rb); aResult.Lines.Add(rb); }
         aResult.Lines.Add(Value(aWrite, "headline"));
         foreach (var kv in aWrite.Values)
-            if (kv.Key is "wrote" or "index" or "comment_id" or "status" or "from_status" or "heal_attempts" or "sync" or "sync_conflict_file")
+            if (kv.Key is "wrote" or "index" or "comment_id" or "status" or "from_status" or "heal_attempts" or "sync" or "sync_conflict_file" or "push_deferred")
                 aResult.AddValue(kv.Key, kv.Value);
 
         // ── ⑤ 寫完之後：通知、記憶（失敗只是警告）──────────────────
-        if (aWrite.ExitCode == 0)
+        if (aWrite.ExitCode == 0 && aLater)
+        {
+            // push=later：通知等推上去之後才發（FinishDeferred）—— ⛔ 在這裡發的話，酒館說「有新留言」而那一筆可能還會在重放時被擋下
+            aResult.AddValue("notices_json", Value(aWrite, "notices_json"));
+            aResult.AddValue("notify_deferred", "1");
+            aReport.AppendLine("- ⏳ 酒館通知延後（push=later）：推上遠端之後由呼叫端發");
+            RunMemory(aDataRoot, Value(aWrite, "memory_json"), aReport, aResult);
+        }
+        else if (aWrite.ExitCode == 0)
         {
             PostNotices(aDataRoot, aPersona, Value(aWrite, "notices_json"), aReport, aResult);
             RunMemory(aDataRoot, Value(aWrite, "memory_json"), aReport, aResult);
@@ -238,7 +251,9 @@ public sealed class Cmd_Task : SCP_Cmd
             // 同步衝突（這一筆沒套上共用板）也是「失敗」，可是要人處理 ⇒ 只有 sync_ 那幾則照發（Tim：「不能自動解的要抱錯通知手動處理」）
             PostNotices(aDataRoot, aPersona, Value(aWrite, "notices_json"), aReport, aResult, iSyncOnly: true);
         string aSyncState = Value(aWrite, "sync");
-        if (aSyncState is "pending" or "conflict" or "mismatch" or "failed")
+        if (aSyncState == "pending" && Value(aWrite, "push_deferred") == "1")
+            aResult.Lines.Add("· 任務同步：已在本機提交，推送延後（push=later）—— 呼叫端接著推");
+        else if (aSyncState is "pending" or "conflict" or "mismatch" or "failed")
             aResult.Lines.Add(aSyncState switch
             {
                 "pending" => "⚠ 任務同步：已在本機提交、還沒推上遠端（之後會再推；推上去之前新單的號碼可能還會變）",
@@ -317,11 +332,13 @@ public sealed class Cmd_Task : SCP_Cmd
     // 物理意義：回的形狀跟 Server `task-write` 一模一樣（同一支 BuildResult）⇒ 入口後面的通知、記憶、回傳檔不分兩條。
     //           半路炸掉 ⇒ 不知道寫了沒（可能寫了、可能已提交）⇒ 照「結果不明」回（不帶 wrote ＋ delegate_failure=unknown ⇒ exit 7）。
     // ===========================================================
-    static SCP_CmdResult WriteHere(string iDataRoot, TaskRepoTarget iTarget, string iOp, string iPersona, Dictionary<string, string> iArgs)
+    static SCP_CmdResult WriteHere(string iDataRoot, TaskRepoTarget iTarget, string iOp, string iPersona, Dictionary<string, string> iArgs,
+                                   bool iPush = true, int iPullEverySec = 0)
     {
         try
         {
-            (SCP_TaskOpResult r, TaskSyncReport s) = SenateTaskRepoSync.RunWrite(iDataRoot, iTarget, iOp, iPersona, iArgs);
+            (SCP_TaskOpResult r, TaskSyncReport s) = SenateTaskRepoSync.RunWrite(iDataRoot, iTarget, iOp, iPersona, iArgs,
+                iPush: iPush, iPullEverySec: iPullEverySec);
             return Cmd_TaskWrite.BuildResult(r, s, iTarget, "⤷ 任務單寫入端：本機 CLI（sync.tasks 開著 ⇒ 寫單與 git 都在這一邊，任務板的跨行程鎖裡）");
         }
         catch (Exception e)
@@ -421,6 +438,47 @@ public sealed class Cmd_Task : SCP_Cmd
     // 區塊職責：寫完之後發酒館通知（寫入端組好的本體 ＋ meta tag=task）。
     // ⚠ 失敗**只是警告**：單子已經寫好了。但一定要印 ——「我以為他知道了」是最貴的那種靜默失敗。
     // ===========================================================
+    // ===========================================================
+    // 區塊職責：push=later 那幾筆的後半段 —— 推（一次推完全部沒推的）⇒ 發那幾筆的酒館通知（Tim 2026-11-24「push ⇒ 發酒館」）。
+    // 物理意義：後台頁的第二條線在跑（跟下一筆寫入並行）：推送鎖外推、失敗才退回有鎖的同步（SenateTaskRepoSync.PushNow）。
+    //           同步衝突（有一筆沒套上共用板）⇒ ⛔ 那一批的通知不發（不知道是哪一筆沒套上；發了會說「有新留言」而留言不在板上）——
+    //           只發同步自己的 sync_ 通知（衝突報告），交給人處理。推不上去（斷網）⇒ 照舊發（同 push=now：已在本機提交就算寫好）。
+    // 回傳：給人看的幾行（推送結果＋每則通知的結果）。iPersona ＝ 同步自己的通知（重放改號、衝突）署誰的名。
+    // ===========================================================
+    public static List<string> FinishDeferred(string iDataRoot, string iPersona, IReadOnlyList<(string Persona, string Json)> iNotices)
+    {
+        var aOut = new List<string>();
+        var aDummy = new SCP_CmdResult();
+        var aReport = new StringBuilder();
+        bool aConflict = false;
+        TaskServerRoute aRoute = SenateTaskServer.Resolve(iDataRoot);
+        TaskRepoTarget? aTarget = ServerContext.InServer || aRoute.Remote || aRoute.Blocked != null ? null : TaskRepoTarget.From(SenateConfigSource.Provider?.Invoke().Config);
+        if (aTarget != null)
+        {
+            TaskSyncReport s = SenateTaskRepoSync.PushNow(iDataRoot, aTarget);
+            aOut.Add(s.State switch
+            {
+                TaskSyncState.Pushed => "推送：✓ 已推上遠端",
+                TaskSyncState.UpToDate => "推送：本機沒有要推的",
+                TaskSyncState.Conflict => "推送：✗ 同步衝突，要手動處理 —— 報告：" + s.ConflictFile,
+                _ => "推送：⚠ 還沒推上去（已在本機提交，下次寫或讀單時再推）—— " + (s.Lines.LastOrDefault() ?? ""),
+            });
+            aConflict = s.State == TaskSyncState.Conflict;
+            if (s.Notices.Count > 0)
+            {
+                string aSyncJson = JsonSerializer.Serialize(s.Notices
+                    .Select(n => new Dictionary<string, string> { ["kind"] = n.Kind, ["task"] = n.TaskId, ["body"] = n.Body }).ToList());
+                PostNotices(iDataRoot, iPersona, aSyncJson, aReport, aDummy);
+            }
+        }
+        if (aConflict)
+            aOut.Add($"⛔ 有 {iNotices.Count} 筆的酒館通知沒發：同步衝突時不知道是哪一筆沒套上 —— 處理完衝突報告再自己講一聲");
+        else
+            foreach (var (aPersona, aJson) in iNotices) PostNotices(iDataRoot, aPersona, aJson, aReport, aDummy);
+        aOut.AddRange(aDummy.Lines);
+        return aOut;
+    }
+
     static void PostNotices(string iDataRoot, string iPersona, string iJson, StringBuilder ioReport, SCP_CmdResult ioResult, bool iSyncOnly = false)
     {
         List<Dictionary<string, string>>? aNotices = null;

@@ -67,12 +67,41 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     Dictionary<int, int> m_ParentOf = new();
     bool m_ExpandNow;
 
-    Task<string>? m_Job;
+    // 兩條線（Tim 2026-11-24「結單&其他操作會跑有點久 讓其他操作進入 Queue」「push ⇒ 發酒館部分應該可以並行」）：
+    //   ① 寫入線：按下去的每一筆排進 m_Queue，一次跑一筆（任務板有跨行程鎖，寫本來就只能一筆一筆）——
+    //      會重畫的宿主帶 `push=later`＋`pull_every`：寫完、在本機提交就回來（不等網路）；佇列連寫時只有第一筆抓遠端。
+    //   ② 推送線（m_Tail）：有延後的提交 ⇒ 推（一次推完全部沒推的）⇒ 再發那幾筆的酒館通知；跟下一筆寫入**並行**。
+    //      推送在鎖外推（SenateTaskRepoSync.PushNow），推的時候寫入線照樣拿得到鎖。
+    // ⚠ 推送線還沒跑完就關視窗 ⇒ 提交還在本機（下次寫、讀單時會推），可是那幾則**酒館通知不會再發** ⇒ 畫面上照實寫「先別關」。
+    sealed class JobOut
+    {
+        public string Message = "";
+        public bool PushDue;
+        public string Persona = "";
+        public List<(string Persona, string Json)> Notices = new();
+    }
+
+    readonly Queue<(string Label, Func<JobOut> Job)> m_Queue = new();
+    Task<JobOut>? m_Job;
     string m_JobLabel = "";
+    Task<List<string>>? m_Tail;
+    int m_TailNotices;
+    bool m_PushDue;
+    string m_PushPersona = "";
+    readonly List<(string Persona, string Json)> m_Deferred = new();
+    /// <summary>最近幾筆的結果（佇列一次跑好幾筆 ⇒ 一則訊息不夠）。</summary>
+    readonly List<string> m_Log = new();
+    const int LogKeep = 8;
     string? m_Message;
+
+    /// <summary>佇列連寫時抓遠端的節流（秒）：第一筆抓過，之後這麼久之內的不再抓（推的時候撞了照樣重放）。</summary>
+    const int PullEverySec = 60;
 
     /// <summary>寫入那一步（預設 ＝ `cmd task`）。⚠ 只給自測換：淨室不能真的跑 cmd task（會發酒館通知，sync.tasks 開著還會推遠端）。</summary>
     internal Func<Dictionary<string, string>, SCP_CmdResult> TaskDispatch = a => SCP_CmdRegistry.Dispatch("task", a);
+    /// <summary>推送線那一步（預設 ＝ 推上遠端 ⇒ 發延後的通知）。⚠ 只給自測換。</summary>
+    internal Func<string, string, IReadOnlyList<(string Persona, string Json)>, List<string>> TaskTail =
+        (root, persona, notices) => Senate.Core.Cmd_Task.FinishDeferred(root, persona, notices);
 
     public TaskManagerPage(SenateModel iModel) : base() { m_Model = iModel; }
 
@@ -154,7 +183,7 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     /// <summary>別人（agent）寫了單 ⇒ 自動重讀。⚠ 只看配號那兩個數：留言／改狀態不會動它們 ⇒ 那些要按「重新讀取」。</summary>
     void PollForNew()
     {
-        if (m_Job != null || DateTime.UtcNow < m_NextPollUtc) return;
+        if (m_Job != null || m_Queue.Count > 0 || DateTime.UtcNow < m_NextPollUtc) return;
         m_NextPollUtc = DateTime.UtcNow + PollInterval;
         if (ReadStamp() != m_Stamp) m_Loaded = false;
     }
@@ -230,8 +259,13 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
         g.Title("任務與專案管理");
         if (m_Error != null) g.Note("[注意] " + m_Error);
         if (m_TaskServerNote != null) g.Note(m_TaskServerNote);
-        if (m_Job != null) g.Note($"執行中：{m_JobLabel}（寫入端是 Senate Server；完成後自動重讀）");
+        if (m_Job != null)
+            g.Note($"執行中：{m_JobLabel}" + (m_Queue.Count > 0 ? $"｜排隊 {m_Queue.Count} 筆：{string.Join("、", m_Queue.Select(q => q.Label))}" : "")
+                + "（照順序一筆一筆寫；佇列跑完自動重讀）");
+        if (m_Tail != null || m_PushDue)
+            g.Note($"推送與酒館通知：{(m_Tail != null ? "進行中" : "等著開始")}（{m_TailNotices + m_Deferred.Count} 則通知）—— 跟下一筆寫入並行；⚠ 跑完之前先別關視窗（通知會沒發）");
         if (m_Message != null) g.Note(m_Message);
+        foreach (string l in m_Log) g.Note(l);
 
         string aAuthor = g.TextField("署名（留言與推狀態記在誰名下）", "Tim", AuthorId).Trim();
         g.Label($"總 {m_All.Count} 張｜未關 {m_Open}｜被阻塞 {m_Blocked}｜stale（in_progress ≥{SCP_TaskStore.STALE_DAYS} 天）{m_Stale}"
@@ -553,20 +587,22 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
             var aIdx = aTodo.Select(e => e.index).ToList();
             Start($"{aIdx.Count} 張設成專案 {aName}", () =>
             {
+                var o = new JobOut();
                 int aOk = 0; var aFail = new List<string>();
                 foreach (int i in aIdx)
                 {
-                    SCP_CmdResult r = TaskDispatch(new Dictionary<string, string>
+                    SCP_CmdResult r = TaskDispatch(WriteArgs(new Dictionary<string, string>
                     {
                         ["op"] = "update", ["index"] = i.ToString(CultureInfo.InvariantCulture), ["project"] = aName,
-                        ["persona"] = iAuthor, ["data_root"] = m_DataRoot,
-                    });
+                    }, iAuthor));
+                    Collect(r, iAuthor, o);
                     if (r.ExitCode == 0) aOk++;
                     else aFail.Add($"TASK-{i:0000}（exit {r.ExitCode}）");
                     // 第一張就被擋（撞名、名字不合法）⇒ 後面每張都會一樣被擋 ⇒ 停
                     if (r.ExitCode == 1 && aOk == 0) { aFail.Add("⇒ 第一張就被擋下，後面沒有再打（原因見回傳檔）"); break; }
                 }
-                return $"專案 {aName}：成功 {aOk} 張" + (aFail.Count > 0 ? "；沒成功：" + string.Join("、", aFail) : "");
+                o.Message = $"專案 {aName}：成功 {aOk} 張" + (aFail.Count > 0 ? "；沒成功：" + string.Join("、", aFail) : "");
+                return o;
             });
         }
     }
@@ -616,13 +652,43 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
 
     // ── 寫入：一律 `cmd task`（背景跑）──────────────────────────
 
-    void Run(string iLabel, Dictionary<string, string> iArgs, string iAuthor)
+    /// <summary>
+    /// 一筆 `cmd task` 的參數：署名、資料根；會重畫的宿主再帶 `push=later`（推送與通知交給推送線）＋ `pull_every`。
+    /// 不會重畫的宿主（CLI 單次 render、自測）⇒ 照舊整筆同步跑完（推送、通知都在 cmd task 裡）。
+    /// </summary>
+    Dictionary<string, string> WriteArgs(Dictionary<string, string> iArgs, string iAuthor)
     {
         iArgs["persona"] = iAuthor;
         iArgs["data_root"] = m_DataRoot;
+        if (SCP_GuiHost.RedrawsContinuously)
+        {
+            iArgs["push"] = "later";
+            iArgs["pull_every"] = PullEverySec.ToString(CultureInfo.InvariantCulture);
+        }
+        return iArgs;
+    }
+
+    static string Val(SCP_CmdResult r, string iKey) => r.Values.LastOrDefault(kv => kv.Key == iKey).Value ?? "";
+
+    /// <summary>寫完那一筆留下給推送線的東西：有延後的提交 ⇒ 要推；有延後的通知 ⇒ 推完發。</summary>
+    static void Collect(SCP_CmdResult r, string iAuthor, JobOut o)
+    {
+        bool aNotify = Val(r, "notify_deferred") == "1";
+        if (Val(r, "push_deferred") != "1" && !aNotify) return;
+        o.PushDue = true;
+        o.Persona = iAuthor;
+        string aJson = Val(r, "notices_json");
+        if (aNotify && aJson.Length > 2) o.Notices.Add((iAuthor, aJson));
+    }
+
+    void Run(string iLabel, Dictionary<string, string> iArgs, string iAuthor)
+    {
+        Dictionary<string, string> aArgs = WriteArgs(iArgs, iAuthor);
         Start(iLabel, () =>
         {
-            SCP_CmdResult r = TaskDispatch(iArgs);
+            var o = new JobOut();
+            SCP_CmdResult r = TaskDispatch(aArgs);
+            Collect(r, iAuthor, o);
             string aHead = r.Lines.LastOrDefault(l => l.StartsWith("✓", StringComparison.Ordinal) || l.StartsWith("·", StringComparison.Ordinal)
                                                       || l.StartsWith("✗", StringComparison.Ordinal) || l.StartsWith("⛔", StringComparison.Ordinal)) ?? "";
             string aTail = r.ExitCode switch
@@ -632,34 +698,81 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
                 7 => "　⇒ **結果不明**（等不到寫入端回執）—— 先重新讀取看單子，⛔ 別直接再按一次",
                 _ => $"　⇒ exit {r.ExitCode}（確定沒寫）",
             };
-            return $"{iLabel}：{(aHead.Length > 0 ? aHead : "exit " + r.ExitCode)}{aTail}";
+            o.Message = $"{iLabel}：{(aHead.Length > 0 ? aHead : "exit " + r.ExitCode)}{aTail}";
+            return o;
         });
     }
 
-    void Start(string iLabel, Func<string> iJob)
+    void Start(string iLabel, Func<JobOut> iJob)
     {
-        if (m_Job != null) { m_Message = "前一筆（" + m_JobLabel + "）還沒完 ⇒ 這次沒有動作"; return; }
         if (SCP_GuiHost.RedrawsContinuously)
         {
-            m_JobLabel = iLabel;
-            m_Job = Task.Run(iJob);
+            // 同一個動作已經在跑或在排 ⇒ 不重排（連點兩下 ≠ 要做兩次）
+            if (m_Job != null && m_JobLabel == iLabel || m_Queue.Any(q => q.Label == iLabel))
+            {
+                m_Message = $"「{iLabel}」已經在跑或在排了 ⇒ 這次沒有再排一筆";
+                return;
+            }
+            m_Queue.Enqueue((iLabel, iJob));
             m_Message = null;
+            StartNext();
             return;
         }
         // 不會重畫的宿主（CLI 單次 render）：背景跑等於把答案丟掉 —— 這裡同步。
-        try { m_Message = iJob(); }
-        catch (Exception e) { m_Message = "那一步炸了：" + e.GetType().Name + ": " + e.Message; }
+        try { Log(iJob().Message); }
+        catch (Exception e) { Log("那一步炸了：" + e.GetType().Name + ": " + e.Message); }
         m_Loaded = false;
+    }
+
+    void StartNext()
+    {
+        if (m_Job != null || m_Queue.Count == 0) return;
+        (string aLabel, Func<JobOut> aJob) = m_Queue.Dequeue();
+        m_JobLabel = aLabel;
+        m_Job = Task.Run(aJob);
+    }
+
+    void Log(string iLine)
+    {
+        m_Log.Add(iLine);
+        while (m_Log.Count > LogKeep) m_Log.RemoveAt(0);
     }
 
     void PumpJob()
     {
-        if (m_Job == null || !m_Job.IsCompleted) return;
-        Task<string> aJob = m_Job;
-        m_Job = null;
-        try { m_Message = aJob.Result; }
-        catch (Exception e) { m_Message = "那一步炸了：" + e.GetType().Name + ": " + e.Message; }
-        m_Loaded = false;   // 回讀磁碟才是判準
+        // ① 寫入線：收結果 ⇒ 接著跑下一筆；佇列空了才重讀（重讀要掃全部單檔，排隊中每筆都重讀只是拖慢）
+        if (m_Job != null && m_Job.IsCompleted)
+        {
+            Task<JobOut> aJob = m_Job;
+            m_Job = null;
+            try
+            {
+                JobOut o = aJob.Result;
+                Log(o.Message);
+                if (o.PushDue) { m_PushDue = true; m_PushPersona = o.Persona; m_Deferred.AddRange(o.Notices); }
+            }
+            catch (Exception e) { Log("那一步炸了：" + e.GetType().Name + ": " + e.Message); }
+            if (m_Queue.Count == 0) m_Loaded = false;   // 回讀磁碟才是判準
+            StartNext();
+        }
+        // ② 推送線：跑完收結果；有新的延後提交 ⇒ 再開一輪（這一輪開始之前提交的都會一起推；之後的等下一輪）
+        if (m_Tail != null && m_Tail.IsCompleted)
+        {
+            Task<List<string>> aTail = m_Tail;
+            m_Tail = null;
+            m_TailNotices = 0;
+            try { foreach (string l in aTail.Result) Log(l); }
+            catch (Exception e) { Log("推送與通知那一步炸了：" + e.GetType().Name + ": " + e.Message + " —— 提交還在本機（下次寫、讀單時會推）"); }
+        }
+        if (m_Tail == null && m_PushDue)
+        {
+            var aNotices = new List<(string Persona, string Json)>(m_Deferred);
+            m_Deferred.Clear();
+            m_PushDue = false;
+            m_TailNotices = aNotices.Count;
+            string aRoot = m_DataRoot, aWho = m_PushPersona;
+            m_Tail = Task.Run(() => TaskTail(aRoot, aWho, aNotices));
+        }
     }
 
     static string Ids(List<int> iList)

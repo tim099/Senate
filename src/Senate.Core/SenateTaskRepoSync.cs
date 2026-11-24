@@ -63,6 +63,8 @@ public sealed class TaskSyncReport
     public List<SCP_TaskNotice> Notices = new();
     /// <summary>衝突報告的路徑（只有 <see cref="TaskSyncState.Conflict"/> 有）。</summary>
     public string ConflictFile = "";
+    /// <summary>推送是呼叫端要求延後的（RunWrite iPush=false）⇒ Pending 不是「推不上去」，是「還沒推」。</summary>
+    public bool Deferred;
 
     public string StateWord => State switch
     {
@@ -114,9 +116,14 @@ public static class SenateTaskRepoSync
     //   · 本次這一筆在重放時改了號 ⇒ 回傳**重放後**的結果（入口公告的就是新號碼）。
     //   · 本次這一筆重放不成 ⇒ ExitCode=1、Wrote=0（它不在共用板上），衝突通知在 Sync.Notices。
     //   · `iPreSync=false` 只給淨室測試模擬「還沒看到對方就開了單」。
+    //   · `iPush=false`（後台頁排隊寫，Tim 2026-11-24「push ⇒ 發酒館應該可以並行」）：寫完、在本機提交就放鎖回來，
+    //     State=Pending ＋ Deferred；推送交給呼叫端之後叫 <see cref="PushNow"/>（連續幾筆合成一次推）。
+    //   · `iPullEverySec` > 0：距上次抓遠端不到這麼久就不抓（只收殘留）—— 排隊連寫時第一筆抓過就夠；
+    //     ⚠ create 會配號 ⇒ 呼叫端開單時不要帶（撞號要靠寫之前看到遠端最新號碼）。
     // ===========================================================
     public static (SCP_TaskOpResult Result, TaskSyncReport Sync) RunWrite(string iDataRoot, TaskRepoTarget? iTarget,
-        string iOp, string iPersona, IReadOnlyDictionary<string, string> iArgs, bool iPreSync = true)
+        string iOp, string iPersona, IReadOnlyDictionary<string, string> iArgs, bool iPreSync = true,
+        bool iPush = true, int iPullEverySec = 0)
     {
         var aSync = new TaskSyncReport();
         using (TaskLock? aLock = TaskLock.TryAcquire(iDataRoot))
@@ -130,7 +137,15 @@ public static class SenateTaskRepoSync
                 return (Refused("✗ 任務板還沒 clone 下來 ⇒ 這一筆沒寫",
                     "設了遠端（sync.tasks）卻沒有本機那一份 —— 照舊寫的話會長出一個從 0001 開始的空任務板，接上遠端時整排撞號。",
                     aSync), aSync);
-            if (aGit && iPreSync) PullBeforeWrite(aDir, iTarget!, aSync);
+            if (aGit && iPreSync)
+            {
+                if (FetchDue(aDir, iPullEverySec)) PullBeforeWrite(aDir, iTarget!, aSync);
+                else
+                {
+                    CommitLeftovers(aDir, aSync);
+                    aSync.Lines.Add($"· {iPullEverySec} 秒內抓過遠端 ⇒ 這一筆不再抓（照本機的版本寫；推的時候撞了照樣重放）");
+                }
+            }
 
             SCP_TaskOpResult r = SCP_TaskOps.Run(new SCP_DataRoot(iDataRoot), iOp, iPersona, iArgs);
             if (!aGit) return (r, aSync);
@@ -144,6 +159,13 @@ public static class SenateTaskRepoSync
             if (aSha == null) { aSync.State = TaskSyncState.Failed; return (r, aSync); }
             WriteJournal(aDir, aSha, new JournalEntry(iOp, iPersona, new Dictionary<string, string>(iArgs), r.Index, r.Wrote));
 
+            if (!iPush)
+            {
+                aSync.State = TaskSyncState.Pending;
+                aSync.Deferred = true;
+                aSync.Lines.Add($"· 已在本機提交 `{Short(aSha)}`；推送延後（push=later）⇒ 呼叫端接著推（PushNow）");
+                return (r, aSync);
+            }
             var aOutcome = Push(iDataRoot, aDir, iTarget!, aSync, true, aSha);
             if (aOutcome.NotApplied.Contains(aSha)) MarkNotApplied(r, aSync);
             else if (aOutcome.Replayed.TryGetValue(aSha, out SCP_TaskOpResult? aNew)) r = aNew;
@@ -218,6 +240,44 @@ public static class SenateTaskRepoSync
             Push(iDataRoot, aDir, iTarget, aSync, iAllowReplay, null);
             return aSync;
         }
+    }
+
+    // ===========================================================
+    // 區塊職責：延後的推送（RunWrite iPush=false 之後）—— 把本機還沒推的提交**一次**推上去。
+    // 物理意義：鎖裡只記下 HEAD 的 sha（幾毫秒）就放鎖；**鎖外**推那一個 sha（網路那幾秒到幾十秒）
+    //           ⇒ 推的時候下一筆寫入照樣拿得到鎖、照樣提交（推的是一個已提交的快照，不會推到半套）。
+    //           推不上去（被拒、斷網、本機追蹤 ref 被同時抓遠端的鎖住）⇒ 退回有鎖的 <see cref="Sync"/>（抓、rebase、必要時重放）。
+    // 邊界：Sync 本來就冪等（已經推上去 ⇒ ahead 0 ⇒ UpToDate），失敗退回去最壞只是多跑一次。
+    // ===========================================================
+    public static TaskSyncReport PushNow(string iDataRoot, TaskRepoTarget iTarget)
+    {
+        var aSync = new TaskSyncReport();
+        string aDir = TasksDir(iDataRoot), aSha;
+        using (TaskLock? aLock = TaskLock.TryAcquire(iDataRoot))
+        {
+            if (aLock == null)
+            {
+                aSync.State = TaskSyncState.Pending;
+                aSync.Lines.Add($"⚠ 任務板正被另一個 senate 寫著（等了 {LockWaitSec} 秒）⇒ 這次沒推，已在本機提交，下次寫或讀單時再推");
+                return aSync;
+            }
+            if (!Ensure(iDataRoot, iTarget, aSync)) return aSync;
+            (int aAhead, _) = AheadBehind(aDir, iTarget.RemoteRef);
+            if (aAhead == 0) { aSync.State = TaskSyncState.UpToDate; aSync.Lines.Add("· 本機沒有還沒推的提交"); return aSync; }
+            aSha = RevParse(aDir, "HEAD");
+            aSync.Lines.Add($"· 本機有 {aAhead} 筆沒推 ⇒ 鎖外推 `{Short(aSha)}`");
+        }
+        SCP_GitResult p = Git(aDir, NetTimeoutMs, "push", "origin", aSha + ":refs/heads/" + iTarget.Branch);
+        if (p.Ok)
+        {
+            aSync.State = TaskSyncState.Pushed;
+            aSync.Lines.Add($"✓ 已推上 `{iTarget.Repo}`（{iTarget.Branch}）：{p.ReasonLine}");
+            return aSync;
+        }
+        aSync.Lines.Add($"· 鎖外推沒成（{p.ReasonLine}）⇒ 改走有鎖的同步（抓遠端、rebase、必要時重放）");
+        TaskSyncReport s = Sync(iDataRoot, iTarget, iAllowReplay: true);
+        s.Lines.InsertRange(0, aSync.Lines);
+        return s;
     }
 
     /// <summary>本機那一份的讀數。<c>iFetch</c> ⇒ 先抓一次遠端（走網路），否則只看本機已知的。</summary>
