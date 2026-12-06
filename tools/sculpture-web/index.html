@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Senate 雕刻工作室</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script type="module" src="/studio.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">⬡</span><span><b>Senate</b><span class="brand-name">雕刻工作室</span></span></div>
+    <div class="connection"><i aria-hidden="true"></i><span id="connection">連線中</span></div>
+  </header>
+  <main>
+    <aside class="library">
+      <div class="section-head"><h2>我的作品</h2><button id="refresh" title="重新整理作品與體素" type="button">更新</button></div>
+      <button id="new" type="button" hidden>＋ 建立作品</button>
+      <label class="sr-only" for="filter">搜尋作品</label>
+      <input id="filter" type="search" placeholder="搜尋作品…" autocomplete="off">
+      <ul id="works" aria-label="作品清單"></ul>
+    </aside>
+    <section class="workspace" aria-labelledby="title">
+      <div class="work-head">
+        <div><h1 id="title">選擇一件作品</h1><p id="meta">從左側清單開啟</p></div>
+        <div class="actions">
+          <button id="undo" type="button" title="復原（Ctrl+Z）" disabled>↶ 復原</button>
+          <button id="redo" type="button" title="重做（Ctrl+Shift+Z）" disabled>↷ 重做</button>
+        </div>
+      </div>
+      <div class="editors">
+        <section class="card">
+          <header class="section-head"><h2>切層編輯</h2><button id="fit" type="button">縮放至全圖</button></header>
+          <div class="stage slice-stage"><canvas id="slice" aria-label="XY 切層編輯畫布"></canvas><p id="canvas-empty">開啟作品後即可開始雕刻</p></div>
+          <div class="layer">
+            <label for="layer">Z 層 <output id="height">0 / 0</output></label>
+            <button id="lower" type="button" aria-label="降低一層">−</button>
+            <input id="layer" type="range" min="0" max="0" value="0" disabled>
+            <button id="raise" type="button" aria-label="提高一層">＋</button>
+          </div>
+        </section>
+        <section class="card">
+          <header class="section-head"><h2>3D 預覽</h2><button id="turn" type="button" title="旋轉視角 90 度">↻ 旋轉</button></header>
+          <div class="stage preview-stage"><canvas id="preview" aria-label="體素作品 3D 預覽"></canvas><p id="preview-empty">空白作品</p></div>
+          <footer id="preview-note">拖曳旋轉視角</footer>
+        </section>
+      </div>
+      <p class="feedback" id="status" role="status" aria-live="polite"></p>
+    </section>
+    <aside class="inspector">
+      <h2>雕刻工具</h2>
+      <div class="tools" role="group" aria-label="工具">
+        <button type="button" data-tool="add" aria-pressed="true">＋ 放置</button>
+        <button type="button" data-tool="carve" aria-pressed="false">− 刻除</button>
+        <button type="button" data-tool="pick" aria-pressed="false">◎ 取色</button>
+      </div>
+      <label class="brush" for="brush">筆刷大小 <select id="brush"><option>1</option><option>3</option><option>5</option></select></label>
+      <h2 class="palette-title">調色盤</h2>
+      <label class="color-label" for="color"><span id="current-swatch"></span>色號 <input id="color" type="number" min="1" max="255" value="146"></label>
+      <div id="swatches" aria-label="常用顏色"></div>
+      <p class="hint">拖曳連續雕刻，放開後儲存。滾輪縮放，右鍵拖曳平移。相鄰的下層用淡色顯示。</p>
+    </aside>
+  </main>
+  <dialog id="create" aria-labelledby="create-title">
+    <form id="create-form">
+      <h2 id="create-title">建立作品</h2>
+      <label>名稱 <input name="title" required maxlength="100"></label>
+      <label>作品 ID <input name="id" required maxlength="64" pattern="[A-Za-z0-9_\-]+" placeholder="例如 small-chair"></label>
+      <fieldset><legend>尺寸（格）</legend>
+        <label>X <input name="x" type="number" min="1" value="64" required></label>
+        <label>Y <input name="y" type="number" min="1" value="64" required></label>
+        <label>Z <input name="z" type="number" min="1" value="64" required></label>
+      </fieldset>
+      <label id="child-choice" hidden><input name="child" type="checkbox"> 建立為目前委託作品的子件</label>
+      <p id="create-cost"></p>
+      <p id="create-error" role="alert"></p>
+      <div class="actions"><button id="cancel-create" type="button">取消</button><button type="submit" id="confirm-create">確認建立</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
