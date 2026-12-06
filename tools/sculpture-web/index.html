@@ -18,6 +18,13 @@
       <button id="new" type="button" hidden>＋ 建立作品</button>
       <label class="sr-only" for="filter">搜尋作品</label>
       <input id="filter" type="search" placeholder="搜尋作品…" autocomplete="off">
+      <label class="type-filter" for="work-type">類型
+        <select id="work-type">
+          <option value="all">全部</option><option value="ship">船</option>
+          <option value="building">房屋</option><option value="town">城鎮</option><option value="other">其他</option>
+        </select>
+      </label>
+      <p id="library-warning" class="hint" hidden></p>
       <ul id="works" aria-label="作品清單"></ul>
     </aside>
     <section class="workspace" aria-labelledby="title">

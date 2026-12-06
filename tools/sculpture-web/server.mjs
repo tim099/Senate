@@ -24,15 +24,17 @@ const assets = new Map([['/', ['index.html', 'text/html']], ['/studio.css', ['st
 const cardPattern = /^- ([a-z0-9_-]{1,64})｜(.*)｜by ([a-z0-9_-]+)｜ready｜(\d+),(\d+),(\d+)(?:｜tags (.*))?$/gim;
 const bufferLimit = 48 * 1024 * 1024;
 const opened = new Set();
+// Keep the predicates in sync with SculptureViewerPage.WorkTypeOf.
+const shipKinds = new Set(['ship', 'gun', 'magazine', 'powder', 'yard', 'ladders', 'wheel', 'binnacle', 'capstan', 'boat']);
 
 function problem(status, message) { return Object.assign(new Error(message), { status }); }
 function value(text, key) {
   return text.split(/\r?\n/).find(line => line.startsWith('🔢 ' + key + ' = '))?.split(' = ').slice(1).join(' = ');
 }
 
-async function sculpture(args) {
+async function senate(command, args) {
   try {
-    const { stdout } = await invoke(options.cli, ['cmd', 'sculpture',
+    const { stdout } = await invoke(options.cli, ['cmd', command,
       ...Object.entries(args).flatMap(([key, val]) => ['--arg', key + '=' + val])],
     { windowsHide: true, encoding: 'utf8', timeout: 120_000, maxBuffer: bufferLimit });
     if (value(stdout, 'exit_code') !== '0') throw problem(502, 'CLI 回執缺少成功狀態。');
@@ -45,17 +47,81 @@ async function sculpture(args) {
   }
 }
 
+const sculpture = args => senate('sculpture', args);
+
 async function tempFile(action) {
   const dir = await mkdtemp(join(tmpdir(), 'senate-sculpture-web-'));
   try { return await action(join(dir, 'voxels.csv')); }
   finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-async function works() {
-  const output = await sculpture({op: 'work', sub: 'list'});
-  return Array.from(output.matchAll(cardPattern), ([, id, title, owner, x, y, z, tags]) =>
+async function workLibrary() {
+  const [output, root] = await Promise.all([
+    sculpture({ op: 'work', sub: 'list' }),
+    tempFile(async out => {
+      await senate('paths', { id: 'AgentCommandsRoot', out_json: out });
+      const { paths } = JSON.parse(await readFile(out, 'utf8'));
+      if (!paths[0]?.value || paths[0].error) throw problem(502, '無法取得 Senate 作品資料根。');
+      return join(paths[0].value, 'Sculpture', 'works');
+    }),
+  ]);
+  const works = Array.from(output.matchAll(cardPattern), ([, id, title, owner, x, y, z, tags]) =>
     ({ id, title, owner, size: [Number(x), Number(y), Number(z)], tags: tags?.split(',') || [] }))
     .filter(work => work.owner.toLowerCase() === persona.toLowerCase());
+  const byId = new Map(works.map(work => [work.id, work]));
+  const referencedBy = new Map();
+  let metadataErrors = 0;
+  // Read only the descriptive files. Voxel reads, edits and permissions still go through the CLI.
+  for (const work of works) {
+    const sub = work.tags.includes('sub');
+    const building = work.tags.some(tag => tag === 'house' || tag === 'building');
+    const metadata = async (file, optional = false) => {
+      try {
+        const data = JSON.parse((await readFile(join(root, work.id, file), 'utf8')).replace(/^\uFEFF/, ''));
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid metadata');
+        return data;
+      }
+      catch (error) {
+        if (!optional || error.code !== 'ENOENT') failures.add(file);
+        return {};
+      }
+    };
+    const failures = new Set();
+    const card = await metadata('work.json');
+    work.parent = typeof card.parent_work === 'string' ? card.parent_work : '';
+    const parts = [];
+    if (!sub) {
+      const [{ links }, { models }] = await Promise.all([metadata('links.json', true), metadata('models.json', true)]);
+      if (Array.isArray(links)) parts.push(...links);
+      if (Array.isArray(models)) parts.push(...models);
+      for (const part of parts) {
+        if (byId.get(part?.work)?.tags.includes('sub')) {
+          if (!referencedBy.has(part.work)) referencedBy.set(part.work, []);
+          referencedBy.get(part.work).push(work.id);
+        }
+      }
+    }
+    work.type = !sub && !building && parts.some(part => shipKinds.has(part?.meta?.kind)) ? 'ship'
+      : work.tags.includes('town') ? 'town' : building ? 'building' : 'other';
+    if (failures.size) metadataErrors++;
+  }
+  for (const work of works) {
+    if (!work.tags.includes('sub')) continue;
+    const seen = new Set();
+    let part = work;
+    while (part && !seen.has(part.id)) {
+      seen.add(part.id);
+      const mothers = referencedBy.get(part.id);
+      const parent = byId.get(part.parent);
+      const mother = mothers?.includes(part.parent) ? part.parent : mothers?.[0];
+      if (mother || (parent && !parent.tags.includes('sub'))) {
+        work.group = mother || parent.id;
+        break;
+      }
+      part = parent;
+    }
+  }
+  return { works, metadataErrors };
 }
 
 async function snapshot(work) {
@@ -103,7 +169,7 @@ async function createWork(data) {
   const args = { op: 'work', sub: 'create', persona, id: work, title, size: size.join(',') };
   if (parent) { args.parent_work = parent; args.tags = 'sub'; }
   await sculpture(args);
-  return { id: work, title, owner: persona, size, tags: parent ? ['sub'] : [] };
+  return { id: work, title, owner: persona, size, type: 'other', tags: parent ? ['sub'] : [] };
 }
 
 async function edit(work, data) {
@@ -161,7 +227,7 @@ const server = createServer(async (req, res) => {
         (req.method === 'POST' && req.headers.origin !== origin)) throw problem(403, '請從同一個本機頁面操作。');
     if (req.method === 'GET' && path === '/api/session') return send(res, 200, session);
     if (req.method === 'GET' && path === '/api/works') {
-      return send(res, 200, { persona, writable: !options['read-only'], works: await works() });
+      return send(res, 200, { persona, writable: !options['read-only'], ...await workLibrary() });
     }
     if (req.method === 'POST' && path === '/api/works') {
       if (options['read-only']) throw problem(403, '目前為唯讀模式。');

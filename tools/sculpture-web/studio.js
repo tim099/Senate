@@ -7,6 +7,7 @@ let work, z = 0, busy = false, tool = 'add', stroke, hover, pan, rotation;
 let cells = new Map(), layers = new Map();
 let frame = 0, redrawPreview = true;
 const createForm = $('create-form');
+const expanded = new Map();
 
 async function api(path, data) {
   const headers = { 'X-Sculpture-Studio': '1' };
@@ -25,11 +26,21 @@ function note(message = '', error = false) {
 
 function renderList() {
   const query = $('filter').value.trim().toLowerCase();
+  const type = $('work-type').value;
   const list = $('works');
   list.replaceChildren();
-  for (const item of info.works) {
-    if (!(item.title + ' ' + item.id).toLowerCase().includes(query)) continue;
+  const matches = item => (type === 'all' || item.type === type) &&
+    [item.title, item.id, ...item.tags].some(text => text.toLowerCase().includes(query));
+  const partsByGroup = new Map();
+  for (const item of info.works.filter(item => item.tags.includes('sub'))) {
+    const group = item.group || '';
+    if (!partsByGroup.has(group)) partsByGroup.set(group, []);
+    partsByGroup.get(group).push(item);
+  }
+
+  function workRow(item) {
     const li = document.createElement('li'), button = document.createElement('button'), details = document.createElement('small');
+    button.className = 'work-select';
     button.type = 'button';
     button.textContent = item.title;
     details.textContent = item.size.join(' × ') + (item.tags.includes('sub') ? ' · 零件' : '');
@@ -38,11 +49,50 @@ function renderList() {
     button.disabled = busy;
     button.addEventListener('click', () => openWork(item));
     li.append(button);
+    return li;
+  }
+
+  function branch(mother, parts) {
+    const motherMatches = mother && matches(mother);
+    const visibleParts = motherMatches && !query ? parts : parts.filter(matches);
+    if (!motherMatches && !visibleParts.length) return;
+    const li = mother ? workRow(mother) : document.createElement('li');
+    if (visibleParts.length) {
+      const row = document.createElement('div'), toggle = document.createElement('button');
+      const arrow = document.createElement('span'), children = document.createElement('ul');
+      const key = mother?.id || '';
+      row.className = 'work-row';
+      toggle.type = 'button';
+      toggle.className = 'branch-toggle';
+      arrow.className = 'branch-arrow';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.textContent = '▸';
+      toggle.append(arrow, ' ' + visibleParts.length);
+      children.className = 'work-parts';
+      children.id = 'parts-' + (mother ? 'work-' + key : 'ungrouped');
+      toggle.setAttribute('aria-controls', children.id);
+      toggle.setAttribute('aria-label', (mother?.title || '未歸組') + '的零件，共 ' + visibleParts.length + ' 件');
+      const childMatches = visibleParts.some(matches);
+      const update = open => {
+        toggle.setAttribute('aria-expanded', String(open));
+        children.hidden = !open;
+      };
+      update(expanded.get(key) ?? (childMatches && Boolean(query || type !== 'all')));
+      toggle.addEventListener('click', () => {
+        expanded.set(key, children.hidden);
+        update(children.hidden);
+      });
+      row.append(mother ? li.firstElementChild : document.createTextNode('未歸組零件'), toggle);
+      children.append(...visibleParts.map(workRow));
+      li.append(row, children);
+    }
     list.append(li);
   }
+  for (const mother of info.works.filter(item => !item.tags.includes('sub'))) branch(mother, partsByGroup.get(mother.id) || []);
+  branch(null, partsByGroup.get('') || []);
   if (!list.children.length) {
     const empty = document.createElement('li');
-    empty.textContent = query ? '沒有符合的作品' : '目前沒有可開啟的作品';
+    empty.textContent = query || type !== 'all' ? '沒有符合的作品' : '目前沒有可開啟的作品';
     list.append(empty);
   }
 }
@@ -54,7 +104,7 @@ function enable() {
   $('fit').disabled = $('turn').disabled = !work;
   $('refresh').disabled = busy;
   $('new').disabled = busy;
-  for (const button of document.querySelectorAll('#works button')) button.disabled = busy;
+  for (const button of document.querySelectorAll('#works .work-select')) button.disabled = busy;
 }
 
 function schedule(withPreview = false) {
@@ -128,6 +178,8 @@ function refresh() {
     Object.assign(info, await api('works'));
     $('connection').textContent = info.persona + (info.writable ? ' · 本機 CLI' : ' · 唯讀');
     $('new').hidden = !info.writable;
+    $('library-warning').hidden = !info.metadataErrors;
+    $('library-warning').textContent = info.metadataErrors ? '有 ' + info.metadataErrors + ' 件作品的分類或關聯資料無法完整讀取。' : '';
     renderList();
     const current = info.works.find(item => item.id === work?.id);
     if (current) applySnapshot(current, await api('works/' + current.id), false);
@@ -281,7 +333,8 @@ for (const index of [255, 182, 146, 73, 32, 224, 232, 244, 248, 252, 16, 20, 84,
 }
 setColor(146);
 $('color').addEventListener('change', () => setColor(Number($('color').value)));
-$('filter').addEventListener('input', renderList);
+$('filter').addEventListener('input', () => { expanded.clear(); renderList(); });
+$('work-type').addEventListener('change', () => { expanded.clear(); renderList(); });
 $('refresh').addEventListener('click', refresh);
 $('new').addEventListener('click', () => {
   $('child-choice').hidden = !work;
@@ -314,6 +367,11 @@ createForm.addEventListener('submit', event => {
     $('create').close();
     createForm.reset();
     $('filter').value = '';
+    $('work-type').value = 'all';
+    if (data.parent) {
+      item.group = work.tags.includes('sub') ? work.group : work.id;
+      expanded.set(item.group || '', true);
+    }
     info.works.push(item);
     renderList();
     note('已建立作品，正在開啟…');
