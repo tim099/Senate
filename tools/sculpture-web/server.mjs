@@ -7,18 +7,19 @@ import { promisify, parseArgs } from 'node:util';
 
 const { values: options } = parseArgs({ options: {
   persona: { type: 'string' }, cli: { type: 'string', default: 'senate' },
-  port: { type: 'string', default: '8796' }, 'read-only': { type: 'boolean' },
+  port: { type: 'string', default: '8796' }, 'read-only': { type: 'boolean' }, open: { type: 'boolean' },
 } });
 const idPattern = /^[a-z0-9_-]{1,64}$/i;
 const port = Number(options.port);
 if (!idPattern.test(options.persona || '') || !Number.isInteger(port) || port < 1 || port > 65535) {
-  console.error('用法：node tools/sculpture-web/server.mjs --persona <姓名> [--port 8796] [--read-only]');
+  console.error('用法：node tools/sculpture-web/server.mjs --persona <姓名> [--port 8796] [--read-only] [--open]');
   process.exit(2);
 }
 const persona = options.persona;
 const address = '127.0.0.1:' + port;
 const origin = 'http://' + address;
 const invoke = promisify(execFile);
+const session = { app: 'senate-sculpture-web', persona, writable: !options['read-only'], defaultCli: options.cli === 'senate' };
 const assets = new Map([['/', ['index.html', 'text/html']], ['/studio.css', ['studio.css', 'text/css']], ['/studio.js', ['studio.js', 'text/javascript']], ['/viewport.js', ['viewport.js', 'text/javascript']]]);
 const cardPattern = /^- ([a-z0-9_-]{1,64})｜(.*)｜by ([a-z0-9_-]+)｜ready｜(\d+),(\d+),(\d+)(?:｜tags (.*))?$/gim;
 const bufferLimit = 48 * 1024 * 1024;
@@ -158,6 +159,7 @@ const server = createServer(async (req, res) => {
     if (req.headers['x-sculpture-studio'] !== '1' ||
         (req.headers.origin && req.headers.origin !== origin) ||
         (req.method === 'POST' && req.headers.origin !== origin)) throw problem(403, '請從同一個本機頁面操作。');
+    if (req.method === 'GET' && path === '/api/session') return send(res, 200, session);
     if (req.method === 'GET' && path === '/api/works') {
       return send(res, 200, { persona, writable: !options['read-only'], works: await works() });
     }
@@ -185,5 +187,40 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.on('error', error => { console.error(error.message); process.exitCode = 1; });
-server.listen(port, '127.0.0.1', () => console.log('Senate 雕刻工作室 · ' + persona + ' · ' + origin));
+async function openBrowser() {
+  const [app, args] = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Start-Process '" + origin + "'"]]
+    : [process.platform === 'darwin' ? 'open' : 'xdg-open', [origin]];
+  try { await invoke(app, args, { windowsHide: true, timeout: 10_000 }); }
+  catch { console.error('無法自動開啟瀏覽器，請開啟 ' + origin); }
+}
+
+async function reuseStudio() {
+  if (!options.open || !session.defaultCli) return false;
+  try {
+    const response = await fetch(origin + '/api/session', {
+      headers: { 'X-Sculpture-Studio': '1' }, signal: AbortSignal.timeout(1500), redirect: 'error',
+    });
+    if (!response.ok) return false;
+    const existing = await response.json();
+    return Object.keys(session).every(key => session[key] === existing[key]);
+  } catch {
+    return false;
+  }
+}
+
+server.on('error', async error => {
+  if (error.code === 'EADDRINUSE' && await reuseStudio()) {
+    console.log('雕刻工作室已在執行 · ' + persona + ' · ' + origin);
+    await openBrowser();
+    return;
+  }
+  console.error(error.code === 'EADDRINUSE'
+    ? '連接埠 ' + port + ' 已在使用，請用 --port 指定其他埠。'
+    : error.message);
+  process.exitCode = 1;
+});
+server.listen(port, '127.0.0.1', () => {
+  console.log('Senate 雕刻工作室 · ' + persona + ' · ' + origin + '（Ctrl+C 停止）');
+  if (options.open) void openBrowser();
+});
