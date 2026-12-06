@@ -49,9 +49,9 @@ async function senate(command, args) {
 
 const sculpture = args => senate('sculpture', args);
 
-async function tempFile(action) {
+async function tempFile(action, filename = 'voxels.csv') {
   const dir = await mkdtemp(join(tmpdir(), 'senate-sculpture-web-'));
-  try { return await action(join(dir, 'voxels.csv')); }
+  try { return await action(join(dir, filename)); }
   finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -89,11 +89,12 @@ async function workLibrary() {
     const failures = new Set();
     const card = await metadata('work.json');
     work.parent = typeof card.parent_work === 'string' ? card.parent_work : '';
-    const parts = [];
+    const [{ links }, { models }, { ropes }, { sails }] = await Promise.all(
+      ['links.json', 'models.json', 'ropes.json', 'sails.json'].map(file => metadata(file, true)));
+    const parts = [...(Array.isArray(links) ? links : []), ...(Array.isArray(models) ? models : [])];
+    work.composed = [parts, ropes, sails].some(entries =>
+      Array.isArray(entries) && entries.some(entry => entry && entry.enabled !== false));
     if (!sub) {
-      const [{ links }, { models }] = await Promise.all([metadata('links.json', true), metadata('models.json', true)]);
-      if (Array.isArray(links)) parts.push(...links);
-      if (Array.isArray(models)) parts.push(...models);
       for (const part of parts) {
         if (byId.get(part?.work)?.tags.includes('sub')) {
           if (!referencedBy.has(part.work)) referencedBy.set(part.work, []);
@@ -137,6 +138,14 @@ async function snapshot(work) {
     opened.add(work);
     return { size, owner, voxels };
   });
+}
+
+async function composedPreview(work, yaw) {
+  return tempFile(async out => {
+    await sculpture({ op: 'view', work, out, yaw, pitch: 24, width: 820, height: 620,
+      draft: 0, zoom: 'auto', projection: 'orthographic', skybox: 'none', floor: 'off' });
+    return readFile(out);
+  }, 'preview.png');
 }
 
 async function body(req) {
@@ -199,9 +208,9 @@ async function edit(work, data) {
 }
 
 function send(res, status, content, type = 'application/json') {
-  res.writeHead(status, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store',
+  res.writeHead(status, { 'Content-Type': Buffer.isBuffer(content) ? type : type + '; charset=utf-8', 'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'" });
+    'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'" });
   res.end(type === 'application/json' ? JSON.stringify(content) : content);
 }
 
@@ -216,7 +225,8 @@ function serialize(action) {
 const server = createServer(async (req, res) => {
   try {
     if (req.headers.host !== address) throw problem(403, '請使用啟動時顯示的本機網址。');
-    const path = new URL(req.url, origin).pathname;
+    const url = new URL(req.url, origin);
+    const path = url.pathname;
     const asset = assets.get(path);
     if (req.method === 'GET' && asset) {
       return send(res, 200, await readFile(new URL(asset[0], import.meta.url)), asset[1]);
@@ -234,9 +244,16 @@ const server = createServer(async (req, res) => {
       const data = await body(req);
       return send(res, 201, await serialize(() => createWork(data)));
     }
-    const route = /^\/api\/works\/([a-z0-9_-]{1,64})$/i.exec(path);
+    const route = /^\/api\/works\/([a-z0-9_-]{1,64})(\/preview)?$/i.exec(path);
     if (!route) throw problem(404, '找不到作品。');
     const work = route[1].toLowerCase();
+    if (route[2]) {
+      if (req.method !== 'GET') throw problem(405, '不支援這種操作。');
+      if (!opened.has(work)) throw problem(403, '請先開啟自己的作品。');
+      const yaw = Number(url.searchParams.get('yaw') ?? 45);
+      if (!integer(yaw, 0, 359)) throw problem(400, '預覽角度不合法。');
+      return send(res, 200, await composedPreview(work, yaw), 'image/png');
+    }
     if (req.method === 'GET') return send(res, 200, await snapshot(work));
     if (req.method !== 'POST') throw problem(405, '不支援這種操作。');
     if (options['read-only']) throw problem(403, '目前為唯讀模式。');

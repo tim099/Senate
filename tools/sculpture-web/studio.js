@@ -6,6 +6,7 @@ const info = { works: [], persona: '', writable: false };
 let work, z = 0, busy = false, tool = 'add', stroke, hover, pan, rotation;
 let cells = new Map(), layers = new Map();
 let frame = 0, redrawPreview = true;
+let previewUrl, previewRequest, renderingComposition = false;
 const createForm = $('create-form');
 const expanded = new Map();
 
@@ -129,6 +130,54 @@ function switchLayer(value) {
   schedule();
 }
 
+function clearComposition() {
+  previewRequest = undefined;
+  const image = $('composed-preview');
+  image.hidden = true;
+  image.removeAttribute('src');
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = undefined;
+}
+
+async function updateComposition() {
+  const yaw = (Math.round(preview.angle * 180 / Math.PI) % 360 + 360) % 360;
+  previewRequest = { id: work.id, yaw };
+  $('preview-note').textContent = '正在產生組合預覽…';
+  if (renderingComposition) return;
+  renderingComposition = true;
+  // Keep the current image while turning and only render the latest queued angle.
+  while (previewRequest) {
+    const request = previewRequest;
+    try {
+      const result = await fetch('/api/works/' + request.id + '/preview?yaw=' + request.yaw, {
+        headers: { 'X-Sculpture-Studio': '1' },
+      });
+      if (!result.ok) throw new Error((await result.json()).error);
+      const blob = await result.blob();
+      if (previewRequest !== request) continue;
+      const image = $('composed-preview');
+      const nextUrl = URL.createObjectURL(blob);
+      image.src = nextUrl;
+      image.hidden = false;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = nextUrl;
+      $('preview-empty').hidden = true;
+      $('preview-note').textContent = '組合預覽 · 拖曳後放開可更新視角';
+    } catch (error) {
+      if (previewRequest === request) {
+        $('preview-note').textContent = '組合預覽失敗 · ' + error.message;
+        if (!previewUrl && !cells.size) {
+          $('preview-empty').textContent = '無法載入組合預覽';
+          $('preview-empty').hidden = false;
+        }
+      }
+    } finally {
+      if (previewRequest === request) previewRequest = undefined;
+    }
+  }
+  renderingComposition = false;
+}
+
 function applySnapshot(item, data, changedWork) {
   work = { ...item, size: data.size, owner: data.owner };
   cells = new Map();
@@ -146,10 +195,13 @@ function applySnapshot(item, data, changedWork) {
   }
   preview.set(data.voxels, cells, work.size);
   $('title').textContent = work.title;
-  $('meta').textContent = work.size.join(' × ') + ' 格 · ' + cells.size.toLocaleString() + ' 個體素';
+  $('meta').textContent = work.size.join(' × ') + ' 格 · ' + (work.composed ? '自身 ' : '') + cells.size.toLocaleString() + ' 個體素';
   $('canvas-empty').hidden = true;
-  $('preview-empty').hidden = cells.size !== 0;
-  $('preview-note').textContent = preview.stride > 1 ? '大型作品採抽樣預覽 · 拖曳旋轉' : '拖曳旋轉視角';
+  $('preview-empty').textContent = '空白作品';
+  $('preview-empty').hidden = work.composed || cells.size !== 0;
+  if (changedWork || !work.composed) clearComposition();
+  if (work.composed) void updateComposition();
+  else $('preview-note').textContent = preview.stride > 1 ? '大型作品採抽樣預覽 · 拖曳旋轉' : '拖曳旋轉視角';
   switchLayer(z);
   renderList();
   schedule(true);
@@ -309,13 +361,17 @@ slice.canvas.addEventListener('wheel', event => {
 
 preview.canvas.addEventListener('pointerdown', event => {
   if (!work || event.button !== 0 || rotation) return;
-  rotation = { id: event.pointerId, x: event.clientX, base: preview.angle };
+  rotation = { id: event.pointerId, work: work.id, x: event.clientX, base: preview.angle };
   preview.canvas.setPointerCapture(event.pointerId);
 });
 preview.canvas.addEventListener('pointermove', event => {
-  if (rotation?.id !== event.pointerId) return;
+  if (rotation?.id !== event.pointerId || rotation.work !== work?.id) return;
   preview.angle = rotation.base + (event.clientX - rotation.x) * .012;
-  schedule(true);
+  if (!work.composed) schedule(true);
+});
+preview.canvas.addEventListener('pointerup', event => {
+  if (rotation?.id === event.pointerId && rotation.work === work?.id && work.composed &&
+      preview.angle !== rotation.base) void updateComposition();
 });
 preview.canvas.addEventListener('lostpointercapture', event => {
   if (rotation?.id === event.pointerId) rotation = undefined;
@@ -382,7 +438,11 @@ createForm.addEventListener('submit', event => {
 $('undo').addEventListener('click', () => save({ tool: 'undo' }));
 $('redo').addEventListener('click', () => save({ tool: 'redo' }));
 $('fit').addEventListener('click', () => { if (!stroke) { slice.fit(); schedule(); } });
-$('turn').addEventListener('click', () => { preview.angle += Math.PI / 2; schedule(true); });
+$('turn').addEventListener('click', () => {
+  preview.angle += Math.PI / 2;
+  if (work?.composed) void updateComposition();
+  else schedule(true);
+});
 $('lower').addEventListener('click', () => { if (!stroke) switchLayer(z - 1); });
 $('raise').addEventListener('click', () => { if (!stroke) switchLayer(z + 1); });
 $('layer').addEventListener('input', () => { if (!stroke) switchLayer(Number($('layer').value)); });

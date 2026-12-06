@@ -52,6 +52,7 @@ h2 { font-size: 14px; }
 .stage { position: relative; height: clamp(280px, 55dvh, 600px); background: #111a21; border-block: 1px solid var(--line); overflow: hidden; }
 .preview-stage { background: radial-gradient(ellipse at 50% 50%, #223541, #111a21 80%); }
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+#composed-preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 #slice { cursor: crosshair; }
 #preview { cursor: grab; }
 .stage p { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; padding: 12px; text-align: center; }
