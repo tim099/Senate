@@ -41,7 +41,7 @@ related:
 | 鐵甲、銅皮、金屬部件、混合材質 | 步驟 13 `Ship_Materials` | 全船木頭 ⇒ 不用標（遊戲預設橡木） |
 | 大帆船的船頭船尾（counter、stern walk、beakhead 平台、head 寬帶）；或已經造好的船要把兩頭改成模型那樣 | 步驟 3（線形）、6（裝飾）加讀 `Ship_Ends`；已造好的船照它 §6 的順序全程重產 | — |
 | 撞角（要故意衝撞的） | 步驟 13 `Ship_Fittings` §9.11 | 壓斷槳的 spur／éperon 不算撞角 |
-| 改裝船（同級艦、改型：原船當一條關聯） | 先讀 `Ship_Refit`，步驟 3–4 換成「遮罩與拿掉的部件」，其他只留改到的那幾步 | — |
+| 改裝船（同級艦、改型：原船當一條關聯） | 先讀 `Ship_Refit`，步驟 3–4 換成「遮罩與拿掉的部件」，保留 4a、14a，其他只留改到的那幾步 | — |
 
 ⇒ 每一行步驟後面寫的是**所有船都要讀的**；只有某一類才讀的寫在這張表，開單時把它併進那一行的括號裡。
 
@@ -52,6 +52,7 @@ related:
 - [ ] 步驟 2 開工前：座標與比例、作品怎麼拆、查 sub=components 能用的現有元件、建船殼（任務作品）與組裝件、都記 meters_per_voxel（讀：Ship_Setup §0–§2.1；委託與收費看 scp-sculpture）
 - [ ] 步驟 3 找資料與新圖紙：主尺寸、線形（龍骨、艏艉柱、剖面）、甲板高度、砲門、桅帆表，每個數字標出處或設計決定；產生程式重跑逐位元組相同（讀：Sculpture_Blueprint_Build §1–§4、Ship_Setup §3）
 - [ ] 步驟 4 船殼落格、砲門、塗裝、船尾窗：結果帳缺 0／多 0／色差 0、1 元件、空腔 0、鏡像差 0、反向對照（讀：Sculpture_Blueprint_Build §5–§8）
+- [ ] 步驟 4a 船殼配色（改裝船也保留）：notes 記原色、兩款船型專屬塗裝及指定色對照（讀：Ship_Game §9.4.1 設計）
 - [ ] 步驟 5 甲板、梯子、艙房：每層甲板子作品＋meta（kind=deck、level、floor、thick）、每層有梯子通到、梯子四個點、要的話空艙房（讀：Ship_Decks）
 - [ ] 步驟 6 裝飾：船首（喙、船首像）、船尾（窗、陽台、船名）、窗的玻璃；能隱藏的裝飾做成模型標 deco=1（讀：Ship_Fittings §9.9、Ship_Materials「窗的玻璃」）
 - [ ] 步驟 7 桅與帆桁：每根桅一件子作品、下桅的關聯標 meta kind=mast＋mast（帆桁的 mast 一字不差對到它）、每根帆桁一件子作品＋外部模型（pivot、meta kind=yard）、`yard` 的值照遊戲怎麼轉挑（方帆的下帆桁 ⛔ 不標 boom）、三角帆桁 rig=lateen（讀：Ship_Masts）
@@ -62,6 +63,7 @@ related:
 - [ ] 步驟 12 砲門蓋板：封閉砲甲板每個砲門一片（kind=portlid、lid_of、P 舷 rotate 180）；⚠ lid_of 是砲的物件 id ⇒ 先做步驟 14 的匯入＋admin.py ids，回來做蓋板，再 reimport（讀：Ship_Portlids）
 - [ ] 步驟 13 動力與材質：（帆船沒有這一步就刪掉；槳讀 Ship_Oars、蒸汽讀 Ship_Steam、鐵甲與金屬部件讀 Ship_Materials、撞角讀 Ship_Fittings §9.11）
 - [ ] 步驟 14 給遊戲的 meta 與匯入：kind=ship waterline_z、ropecheck、匯出 vxk、匯進 Blockside（暫存副本或自己的 worktree）、admin.py ids、shipcheck ✗ 0、樓梯自檢 ✗ 0；新做的桶、槳、舵輪這類元件要不要標 render（讀：Ship_Game §9／§9.4／§12、Ship_Render）
+- [ ] 步驟 14a Blocksail NPC 塗裝：接入兩款配色，原色與兩款逐一驗三層 LOD，附對照圖與測試結果；未接入時另列待驗交接單（讀：Ship_Game §9.4.1 接入、HPAINT）
 - [ ] 步驟 15 交船：換一艘船時的檢查表逐條看過、notes 寫下給遊戲那側填 geo 的高度、跟遊戲那側對 checksum（讀：Ship_Game §10）
 ```
 
@@ -90,7 +92,7 @@ related:
 | `Ship_Steam` | §9.6 蒸汽動力 | 13（蒸汽艦） |
 | `Ship_Materials` | §9.5 材質、平滑與反光、混合材質、窗的玻璃 | 6、13 |
 | `Ship_Render` | §8 後半：模型的低面數畫法（render=lathe／pole／shell／wheel） | 14 |
-| `Ship_Game` | §9 kind 總表與匯出、§9.4 匯進遊戲、§12 物件 id 與掛點、§10 換一艘船時的檢查表 | 14、15；查某個 kind 的鍵隨時讀 §9 |
+| `Ship_Game` | §9 kind 總表與匯出、§9.4 匯進遊戲、§9.4.1 船殼配色與三層驗收、§12 物件 id 與掛點、§10 換一艘船時的檢查表 | 4a、14、14a、15；查某個 kind 的鍵隨時讀 §9 |
 | `Ship_Refit` | §11 改裝船 | 改裝船才讀 |
 | `Sculpture` | 雕刻指令本身（op、觀測、關聯、外部模型、繩、帆、匯出） | 用到哪個 op 查哪一節 |
 
