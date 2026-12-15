@@ -264,12 +264,47 @@ public class Cmd_TavernWrite : ServerDelegateCmd
             ioResult.AddValue("pay_failed", aPlan.Items.Count.ToString());
             return;
         }
-        int aOk = 0, aDup = 0, aBad = 0, aQueued = 0;
+        DispatchPayroll(aPlan, aBankRoot.Value, ioResult,
+            args => SCP_CmdRegistry.Dispatch("bank", args),
+            args => ServerDelegateCmd.TryQueueWithoutWaiting("bank", args, out string id, out string detail)
+                ? (id, "") : ("", detail));
+    }
+
+    // 酒館預設只等 30 秒。銀行的等空閒、等結果各用一次 timeout，不能沿用 120 秒。
+    // 第一筆慢下來就只排後續新項目，已送出的項目只回報原始編號。
+    protected static void DispatchPayroll(SCP_TavernPayPlan aPlan, string bankRoot, SCP_CmdResult ioResult,
+        Func<Dictionary<string, string>, SCP_CmdResult> dispatch,
+        Func<Dictionary<string, string>, (string Id, string Error)> enqueue)
+    {
+        int aOk = 0, aDup = 0, aBad = 0, aQueued = 0, pending = 0;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        bool queueOnly = false;
         foreach (SCP_TavernPayItem aItem in aPlan.Items)
         {
-            Dictionary<string, string> aArgs = SCP_TavernPayroll.ToBankArgs(aItem, aBankRoot.Value);
+            Dictionary<string, string> aArgs = SCP_TavernPayroll.ToBankArgs(aItem, bankRoot);
+            aArgs["timeout"] = "4";
+            void QueueItem(string reason)
+            {
+                queueOnly = true;
+                var (id, error) = enqueue(aArgs);
+                if (id.Length == 0)
+                {
+                    aBad++;
+                    ioResult.Lines.Add($"銀行排程失敗 {SCP_TavernPayroll.Describe(aItem)}：{error}");
+                    return;
+                }
+                aQueued++;
+                ioResult.AddValue("pay_queued_id_" + aQueued, id);
+                ioResult.Lines.Add($"📥 發薪已排進銀行 queue（{reason}）{SCP_TavernPayroll.Describe(aItem)} cmd_id={id}");
+            }
+
+            if (queueOnly || clock.Elapsed.TotalSeconds >= 6)
+            {
+                QueueItem("pay_budget");
+                continue;
+            }
             SCP_CmdResult aR;
-            try { aR = SCP_CmdRegistry.Dispatch("bank", aArgs); }
+            try { aR = dispatch(aArgs); }
             catch (Exception e) { aR = SCP_CmdResult.Fail(1, "例外：" + e.GetType().Name + ": " + e.Message); }
             if (aR.Ok)
             {
@@ -283,13 +318,18 @@ public class Cmd_TavernWrite : ServerDelegateCmd
             //    不等結果；它起來之後的下一個心跳會自己接手，跟正常 CLI 觸發是同一條路。
             //    🩸 此前這裡只印一行就結束 ⇒ 2026-09-20 兩則漏薪就是這樣沒的（exe 重建、Server 換手的空窗）。
             string aWhy = aR.Values.Where(v => v.Key == "delegate_failure").Select(v => v.Value).LastOrDefault() ?? "";
-            if (ServerDelegateCmd.ShouldQueueForLater(aWhy)
-                && ServerDelegateCmd.TryQueueWithoutWaiting("bank", aArgs, out string aCmdId, out string aDetail))
+            if (aWhy is "timeout" or "unknown")
             {
-                aQueued++;
-                ioResult.Lines.Add("📥 發薪已排進銀行 queue（delegate_failure=" + aWhy + "）"
-                                   + SCP_TavernPayroll.Describe(aItem) + "　cmd_id=" + aCmdId
-                                   + " ⇒ 銀行那顆起來後自己跑");
+                queueOnly = true;
+                string id = aR.Values.FirstOrDefault(v => v.Key == "cmd_id").Value ?? "";
+                pending++;
+                ioResult.AddValue("pay_pending_id_" + pending, id);
+                ioResult.Lines.Add($"發薪待確認（{aWhy}，勿重送）{SCP_TavernPayroll.Describe(aItem)} cmd_id={id}");
+                continue;
+            }
+            if (ServerDelegateCmd.ShouldQueueForLater(aWhy))
+            {
+                QueueItem(aWhy);
                 continue;
             }
 
@@ -298,6 +338,7 @@ public class Cmd_TavernWrite : ServerDelegateCmd
                                + (aWhy.Length > 0 ? "　delegate_failure=" + aWhy : ""));
             foreach (string aLine in aR.Lines.Take(4)) ioResult.Lines.Add("    " + aLine);
         }
+        ioResult.AddValue("pay_pending", pending.ToString());
         ioResult.AddValue("pay_ok", aOk.ToString());
         ioResult.AddValue("pay_dup", aDup.ToString());
         ioResult.AddValue("pay_queued", aQueued.ToString());

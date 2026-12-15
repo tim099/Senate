@@ -5512,8 +5512,9 @@ public static partial class SelfTest
                         && !aLane.Contains("/", StringComparison.Ordinal)
                         && !aLane.Contains(":", StringComparison.Ordinal);
 
-            bool aOk = aOk1 && aOk2 && aOk4 && aOk5;
-            string aReading =
+            bool slowBank = TavernLaneProbe.SlowBank();
+            bool aOk = aOk1 && aOk2 && aOk4 && aOk5 && slowBank;
+            string aReading = $"銀行延遲保留回條且不重送：{slowBank}／" +
                 $"🔴 沒有 agent_settings.json ⇒ 照寫（exit {aR1.ExitCode}、seq=1、簽章 `{SCP_TavernWriter.WriterSignatureValue}`）：{aOk1}"
                 + $"／🔴 殘留 `tavern.writer=editor` ⇒ 照寫（exit {aR2.ExitCode}、seq={aSeq}）：{aOk2}"
                 + $"／msg_json 壞 ⇒ 拒絕且檔數仍是 {aFiles}：{aOk4}"
@@ -5539,6 +5540,33 @@ public static partial class SelfTest
     /// </summary>
     sealed class TavernLaneProbe : Senate.Core.Cmd_TavernWrite
     {
+        public static bool SlowBank()
+        {
+            var plan = new SCP_TavernPayPlan();
+            foreach (string key in new[] { "post", "commit" })
+                plan.Items.Add(new SCP_TavernPayItem { IdemKey = key, Amount = 1 });
+            foreach (string reason in new[] { "timeout", "unknown", "queue_busy" })
+            {
+                var receipt = SCP_CmdResult.Success().AddValue("seq", "42");
+                var calls = new List<string>();
+                DispatchPayroll(plan, "probe", receipt, args =>
+                {
+                    calls.Add(args["timeout"] + ":" + args["idem_key"]);
+                    var result = SCP_CmdResult.Fail(3).AddValue("delegate_failure", reason);
+                    if (reason != "queue_busy") result.AddValue("cmd_id", "bank-original");
+                    return result;
+                }, args => { calls.Add(args["idem_key"]); return ("bank-" + args["idem_key"], ""); });
+                string Read(string key) => receipt.Values.FirstOrDefault(x => x.Key == key).Value ?? "";
+                bool busy = reason == "queue_busy";
+                if (!receipt.Ok || Read("seq") != "42" || Read("pay_failed") != "0"
+                    || Read("pay_pending") != (busy ? "0" : "1")
+                    || Read("pay_queued") != (busy ? "2" : "1")
+                    || (!busy && Read("pay_pending_id_1") != "bank-original")
+                    || string.Join(",", calls) != (busy ? "4:post,post,commit" : "4:post,commit")) return false;
+            }
+            return true;
+        }
+
         public string Peek(SCP_CmdArgs iArgs) => Lane(iArgs);
     }
 
