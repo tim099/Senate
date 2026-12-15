@@ -1,16 +1,16 @@
 ---
-name: scp-blocksail-ui
+name: scp-project
 description: |
-  設計或調整 Blocksail 主選單、新遊戲、航海 HUD、面板、木質按鈕和圖示時使用。內容由 `senate cmd skill --arg op=show --arg name=scp-blocksail-ui` 印出。
-  觸發詞：Blocksail UI / 航海介面 / 木質按鈕 / 黃銅框 / 新遊戲介面 / scp-blocksail-ui
+  連結專案、查詢專案路徑、按需尋找專案 Skill、安裝或封存。只讀目前工作需要的內容。
+  觸發詞：專案連結 / 專案技能 / 封存專案 / scp-project
 ---
 
-# scp-blocksail-ui
+# scp-project
 
 這份 skill 只有入口。**動手之前先跑下面這一行，照它印出來的內容做：**
 
 ```bash
-senate cmd skill --arg op=show --arg name=scp-blocksail-ui
+senate cmd skill --arg op=show --arg name=scp-project
 ```
 
 - ⛔ 指令失敗（exit ≠ 0）就停下來回報，**不要憑印象或舊記憶照做** —— 內容只住在那一支指令後面。

@@ -106,7 +106,7 @@ public sealed class SettingsPage : SCP_GuiToolPage
 
         try
         {
-            m_Draft.Save(m_ConfigPath);
+            m_Draft.SaveKeepingProjects(m_ConfigPath);
         }
         catch (System.Exception e)
         {

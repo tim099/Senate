@@ -119,6 +119,7 @@ public static class Program
         // 沒裝的症狀：委派 Cmd 回 70 並說「宿主沒裝上」—— 不會靜默猜一個根。
         // 文件根／資料根／信件根／詞典根／工作記憶與閱讀線的根／本地 Cmd 殼：全在最上面的 SenateHostPaths.Install。
         ServerDelegateCmd.RepoRootProvider = () => aRepoRoot;
+        SCP.Core.Gui.SCP_GuiSkillManagerPage.ProjectPanel = new Senate.Cli.Pages.ProjectPanel().SkillPage;
 
         // 宿主能力③：畫布閘（付款／自由時間資格／分享）—— 錢與券串 Server、資格就地讀、分享走 `tavern-post`。
         // ⚠ 工廠吃資料根當參數，**不自己解析** —— Cmd 吃的 `--arg data_root` 與閘用的根若是兩個來源，

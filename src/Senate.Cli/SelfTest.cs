@@ -333,6 +333,7 @@ public static partial class SelfTest
         One(nameof(WorkMemoryCleanRoom), "letters", WorkMemoryCleanRoom),
         One(nameof(SealedLetterCleanRoom), "letters", SealedLetterCleanRoom),
         // skill 入口化（TASK-0406）：本體在 SelfTest.Skill0406.cs
+        One(nameof(ProjectLifecycle), "skills", ProjectLifecycle),
         One(nameof(SkillEntryCleanRoom), "skills", SkillEntryCleanRoom),
         // 酒館 Server 不在時發文排進它的 queue（TASK-0372）：本體在 SelfTest.TavernQueue0372.cs
         One(nameof(TavernQueueWhenServerDownCleanRoom), "tavern", TavernQueueWhenServerDownCleanRoom),

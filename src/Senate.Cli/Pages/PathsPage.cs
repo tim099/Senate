@@ -53,7 +53,7 @@ public sealed class PathsPage : SCP_GuiToolPage
             {
                 try
                 {
-                    m_Draft.Save(m_ConfigPath);
+                    m_Draft.SaveKeepingProjects(m_ConfigPath);
                     m_Dirty = false;
                     m_Message = "已寫回 " + m_ConfigPath;
                     Load();     // 回讀 —— 印 ✓ 不算數
@@ -133,7 +133,7 @@ public sealed class PathsPage : SCP_GuiToolPage
             {
                 try
                 {
-                    m_Draft.Save(m_ConfigPath);
+                    m_Draft.SaveKeepingProjects(m_ConfigPath);
                     m_Dirty = false;
                     m_Message = "已寫回 " + m_ConfigPath;
                     Load();     // 回讀 —— 印 ✓ 不算數

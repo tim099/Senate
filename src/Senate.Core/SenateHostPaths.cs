@@ -48,16 +48,12 @@ public static class SenateHostPaths
 
         // 綁定的外部專案（senate.local.json `linkedProjects`）：專案名 ⇒ 路徑＋文件資料夾；任務單的 `project` 照這個找路徑。
         //   每次問都重讀設定（改了設定不用重開 Server）；設定檔不在 ⇒ 空清單。
-        SCP.Core.Paths.SCP_ProjectLinks.Provider = () =>
-        {
-            var aOut = new List<SCP.Core.Paths.SCP_ProjectLink>();
-            SenateConfig? aCfg = SenateConfig.Load(SenateConfig.DefaultPath(iRepoRoot));
-            if (aCfg == null) return aOut;
-            foreach (LinkedProjectSettings p in aCfg.LinkedProjects)
-                if (!string.IsNullOrWhiteSpace(p.Name) && !string.IsNullOrWhiteSpace(p.Path))
-                    aOut.Add(new SCP.Core.Paths.SCP_ProjectLink(p.Name.Trim(), p.Path.Replace('\\', '/').TrimEnd('/'), p.DocsAbsolute()));
-            return aOut;
-        };
+        var projects = new SenateProjects(iRepoRoot);
+        SCP.Core.Paths.SCP_ProjectLinks.Provider = () => projects.All().Select(p=>p.Link).ToList();
+        SCP.Core.Cmd.SCP_Cmd_Skill.ProjectCommand = args => Cmd_Project.Skill(projects,args);
+        SCP.Core.Cmd.SCP_Cmd_Doc.ProjectDocs = id => projects.All()
+            .Where(p=>p.Id.Equals(id,StringComparison.OrdinalIgnoreCase) && p.Docs.Length>0)
+            .SelectMany(p=>p.Documents).ToArray();
 
         // 文件根（TASK-0337）：Senate 的 Cmd ⇒ `Docs/`，SCP_Core 的 ⇒ `SCP_Core/Docs~/`；錨在 exe 所在的 repo，⛔ 不用 cwd。
         //   後面接綁定的外部專案的文件資料夾（標籤 ＝ 專案名小寫）：不存在、撞名照 SCP_DocStore 的規矩記進 problems。
@@ -68,8 +64,8 @@ public static class SenateHostPaths
                 new SCP.Core.Docs.SCP_DocRoot("senate", Path.Combine(iRepoRoot, "Docs")),
                 new SCP.Core.Docs.SCP_DocRoot("scp_core", Path.Combine(iRepoRoot, "SCP_Core", "Docs~")),
             };
-            foreach (SCP.Core.Paths.SCP_ProjectLink p in SCP.Core.Paths.SCP_ProjectLinks.All())
-                if (p.Docs.Length > 0) aRoots.Add(new SCP.Core.Docs.SCP_DocRoot(p.Name.ToLowerInvariant(), p.Docs));
+            foreach (var project in projects.All())
+                if (project.State=="active" && project.Docs.Length>0) aRoots.AddRange(project.Documents);
             return aRoots;
         };
 

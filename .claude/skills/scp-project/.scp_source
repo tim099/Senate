@@ -1,5 +1,5 @@
 {
-	"source": "Skills~/scp-blocksail-world",
+	"source": "Skills~/scp-project",
 	"target": "claude",
 	"provenance": "scp_core"
 }

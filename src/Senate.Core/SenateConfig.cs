@@ -139,6 +139,8 @@ public sealed class SenatePathsSettings
 /// </summary>
 public sealed class LinkedProjectSettings
 {
+    public string State { get; set; } = "active";
+    public string Id { get; set; } = "";
     /// <summary>專案名（任務單 <c>project</c> 寫的那個名字，例 <c>Blocksail</c>）。</summary>
     public string Name { get; set; } = "";
 
@@ -368,6 +370,13 @@ public sealed class SenateConfig
         if (aComic != null) Paths.ComicRoot = aComic;
         if (aData != null || aGlo != null || aComic != null)
             PathsMigrationNote = $"舊檔的資料根／詞典根／漫畫庫根住在專案「{Str(aP, "name")}」上 ⇒ 已搬進全域 `paths`（下次存檔落盤）";
+    }
+
+    // Other settings pages keep a draft. Preserve project changes made after that draft was opened.
+    public void SaveKeepingProjects(string path)
+    {
+        LinkedProjects = Load(path)?.LinkedProjects ?? LinkedProjects;
+        Save(path);
     }
 
     public void Save(string iPath)

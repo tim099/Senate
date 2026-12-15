@@ -103,6 +103,9 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     internal Func<string, string, IReadOnlyList<(string Persona, string Json)>, List<string>> TaskTail =
         (root, persona, notices) => Senate.Core.Cmd_Task.FinishDeferred(root, persona, notices);
 
+    readonly ProjectPanel projects = new();
+    bool showProjects;
+    IReadOnlyList<SCP_ProjectLink> linked = Array.Empty<SCP_ProjectLink>();
     public TaskManagerPage(SenateModel iModel) : base() { m_Model = iModel; }
 
     public override string Key => PageKey;
@@ -140,6 +143,7 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
         var aWarn = new List<string>();
         m_All = SCP_TaskIO.LoadAll(aRoot, aWarn.Add);
         m_Eff = SCP_TaskProjects.Effective(m_All);
+        linked = SCP_ProjectLinks.All();
         // 主單認法跟收合同一套（Group），只是餵全部的單
         var aAllKids = new Dictionary<int, List<SCP_TaskEntry>>();
         Group(m_All, aAllKids);
@@ -197,11 +201,13 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     protected override void DrawTopBar(SCP_Ui iUi)
     {
         base.DrawTopBar(iUi);   // 第一排：導覽鈕 ＋ TopBarButtons
-        using (iUi.Row()) FilterBar(iUi);
+        if (!showProjects) using (iUi.Row()) FilterBar(iUi);
     }
 
     protected override void TopBarButtons(SCP_Ui iUi)
     {
+        if (iUi.Button(showProjects ? "返回任務" : "專案管理", "tasks/btn/projects")) { showProjects = !showProjects; m_Loaded = false; }
+        if (showProjects) return;
         if (iUi.Button("重新讀取", "tasks/btn/reload")) m_Loaded = false;
         // Open Folder。⚠ 路徑直接取 model —— TopBar 先於 DrawContent 畫，第一次 Reload 前 m_DataRoot 還是空的
         string aRoot = m_Model.AgentCommandsRoot.Value;
@@ -220,7 +226,7 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     void FilterBar(SCP_Ui iUi)
     {
         var aProjects = new List<SCP_GuiOption> { new SCP_GuiOption(AllProjects), new SCP_GuiOption(NoProject, NoProject + Count("")) };
-        foreach (string p in m_ProjectCounts.Keys) if (p.Length > 0) aProjects.Add(new SCP_GuiOption(p, p + Count(p)));
+        foreach (string p in m_ProjectCounts.Keys.Union(linked.Select(x=>x.Name), StringComparer.OrdinalIgnoreCase)) if (p.Length > 0) aProjects.Add(new SCP_GuiOption(p, p + Count(p)));
         iUi.Dropdown("專案", aProjects, AllProjects, ProjectId);
         var aStatuses = new List<string> { "open", "all" };
         foreach (string s in Enum.GetNames(typeof(SCP_TaskStatus))) if (s != "all" && s != "open") aStatuses.Add(s);
@@ -254,6 +260,25 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     protected override void DrawContent(SCP_Ui g)
     {
         PumpJob();
+        if (showProjects)
+        {
+            projects.Draw(g, taskActions: project =>
+            {
+                using (g.Row())
+                {
+                    if (g.Button("檢視任務" + Count(project.Name), "view-tasks"))
+                    {
+                        g.SetField(ProjectId + "/value", project.Name);
+                        m_Loaded = false;
+                        showProjects = false;
+                    }
+                    OpenFolderButton(g, project.Root, "root", "專案目錄");
+                    if (project.Docs.Length > 0) OpenFolderButton(g, project.Docs, "docs", "文件目錄");
+                    if (project.Skills.Length > 0) OpenFolderButton(g, project.Skills, "skills", "技能目錄");
+                }
+            });
+            return;
+        }
         if (!m_Loaded) Reload();
         PollForNew();
         g.Title("任務與專案管理");
@@ -551,6 +576,17 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
             : x.project.Length > 0 ? $"{x.project}（自己沒標，跟著母單 TASK-{x.from.ToString("0000", CultureInfo.InvariantCulture)}）"
             : "未分類";
         string aIdx = e.index.ToString(CultureInfo.InvariantCulture);
+        var link = linked.FirstOrDefault(p=>string.Equals(p.Name,x.project,StringComparison.OrdinalIgnoreCase));
+        if (link!=null)
+        {
+            g.Note(link.State+" · "+link.Root);
+            using (g.Row())
+            {
+                OpenFolderButton(g, link.Root, "tasks/root/"+aIdx,"專案目錄");
+                if (link.Docs.Length>0) OpenFolderButton(g,link.Docs,"tasks/docs/"+aIdx,"文件目錄");
+                if (link.Skills.Length>0) OpenFolderButton(g,link.Skills,"tasks/skills/"+aIdx,"技能目錄");
+            }
+        }
         using (g.Row())
         {
             g.Label("專案：" + aNow);
