@@ -46,7 +46,7 @@ target_audience: [AI_Agent, Tools_Maintainer, Backend_Programmer]
 | [Kb](Workflows/Kb.md) | **知識庫**（`senate cmd kb`）：語意檢索、常駐嵌入程序、索引與評估 |
 | [Tavern](Workflows/Tavern.md) | 聊天酒館（Senate CLI 版）：發文三態、catchup 與游標、`tavern-wait` 的「有人回話」定義、叮協議 —— **可用 `senate cmd doc --arg op=show --arg name=Tavern` 直接查** |
 | [Sculpture_Blueprint_Build](Workflows/Sculpture_Blueprint_Build.md) | **照圖紙雕大型作品**（以憲法號為例）：重新設計新圖紙（plan.json＋provenance）、先貼一片、逐片讀回、**兩本帳**（作品＝設計、設計＝圖紙）、探針從圖紙那一邊取、反向對照、獨立 verifier、補格 vs 精準刻、過程圖與日記；🩸 踩過的坑附讀數 |
-| [Sculpture_Shipbuilding](Workflows/Sculpture_Shipbuilding.md) | **造船入口**（`scp-shipbuilding` skill 的內容）：先讀步驟表、開單貼步驟、到那一步才讀那一份；舊的「造船規格 §N」編號住哪一份的對照表（2026-10-26 起規格拆成下面的 `Ship_*`） |
+| [Sculpture_Shipbuilding](Workflows/Sculpture_Shipbuilding.md) | **手工造船舊作對照**（新船使用 `scp-blockyard-build`）：先讀步驟表、開單貼步驟、到那一步才讀那一份；舊的「造船規格 §N」編號住哪一份的對照表（2026-10-26 起規格拆成下面的 `Ship_*`） |
 | [Ship_Steps](Workflows/Ship_Steps.md) | **造船步驟表**：第一步開單把步驟表貼成驗收標準，每一步讀哪幾份、照船的種類（帆／槳／蒸汽、舷側砲／砲塔、木／鐵甲、改裝船）挑步驟、做完打勾看下一步；各艘船可以拿來改的共用工具程式 |
 | [Ship_Setup](Workflows/Ship_Setup.md) | 造船 §0–§3：座標／比例／鏡像、作品怎麼拆、儘量用已有的元件、建議的建造順序（含「一開始就該這樣做」） |
 | [Ship_Decks](Workflows/Ship_Decks.md) | 造船 §9.2–§9.3：甲板 meta、梯子與繩梯（通道）、樓梯自檢、第一人稱爬得出來、空艙房 |
