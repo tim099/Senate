@@ -52,8 +52,15 @@ public static partial class SelfTest
             var a5 = SCP_PortraitWriter.Write(aLetters, "painter", "sitter", SCP_PortraitView.PrivateMarker + "\n私密句ETA", "h", "", "");
             bool aEmpty = a5.Error != null && Count(aDelivDir) == aDBefore;
 
-            return new(aName, $"private_body 分層={aSplit}／body 夾標記切開={aMarkerCut}／無標記私層擋下={aBlocked}／切完公開層空擋下={aEmpty}",
-                aSplit && aMarkerCut && aBlocked && aEmpty ? CheckResult.Pass : CheckResult.Fail);
+            // ⑤ 投遞給非 persona（例：Tim）⇒ 放行並附提醒；路徑跳脫（例：../evil）⇒ 擋下
+            NextSecond();
+            var a6 = SCP_PortraitWriter.Write(aLetters, "painter", "Tim", "給 Tim 的公開畫像", "h", "", "");
+            bool aNonPersonaOk = a6.Error == null && File.Exists(a6.DeliveredPath) && a6.Report.Contains("非現有 persona");
+            var a7 = SCP_PortraitWriter.Write(aLetters, "painter", "../evil", "惡意路徑", "h", "", "");
+            bool aTraversalBlocked = a7.Error != null;
+
+            return new(aName, $"private_body 分層={aSplit}／body 夾標記切開={aMarkerCut}／無標記私層擋下={aBlocked}／切完公開層空擋下={aEmpty}／非persona投遞={aNonPersonaOk}／路徑跳脫擋下={aTraversalBlocked}",
+                aSplit && aMarkerCut && aBlocked && aEmpty && aNonPersonaOk && aTraversalBlocked ? CheckResult.Pass : CheckResult.Fail);
         }
         catch (Exception e) { return new(aName, e.Message, CheckResult.Fail); }
         finally { if (Directory.Exists(aTmp)) Directory.Delete(aTmp, true); }
