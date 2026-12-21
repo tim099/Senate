@@ -255,6 +255,8 @@ public static partial class SelfTest
         One(nameof(SculptRepairNotAuthorCleanRoom), "sculpture", SculptRepairNotAuthorCleanRoom),
         // 雕刻關聯材質 → .vxk 檔頭 materials（TASK-0616）：本體在 SelfTest.SculptureMaterial0616.cs
         One(nameof(SculptureMaterialCleanRoom), "sculpture", SculptureMaterialCleanRoom),
+        // 照顏色分材質 split_material／split_render（Tim 2026-12-21）：本體在 SelfTest.SculptureColorSplit.cs
+        One(nameof(SculptureColorSplitCleanRoom), "sculpture", SculptureColorSplitCleanRoom),
         // 雕刻 .vxk 封裝（TASK-0518）：本體在 SelfTest.SculptureVxk0518.cs
         One(nameof(SculptureVxkCleanRoom), "sculpture", SculptureVxkCleanRoom),
         // 雕刻大事件拆檔（TASK-0521）：本體在 SelfTest.SculptureEventSplit0521.cs

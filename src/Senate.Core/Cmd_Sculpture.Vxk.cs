@@ -187,6 +187,26 @@ public sealed partial class Cmd_Sculpture
             int aMatVox = c.Links?.LastMaterial?.Count ?? 0;
             c.Result.AddValue("vxk_material_voxels", aMatVox.ToString(CultureInfo.InvariantCulture));
             if (aMatVox > 0) c.Report.Append("材質（關聯的 meta material）：").Append(string.Join("、", c.Links!.LastMaterial!.Values.GroupBy(v => v).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => g.Key + " " + g.Count()))).Append(" 格；其他 ＝ 船的預設材質\n");
+            // 照顏色分材質（Tim 2026-12-21；SCP_SculptSplit）：每條規則抓到幾格 —— 0 格的照列、打 ⚠（色號寫錯最難發現）
+            var aLast = c.Links?.Last;
+            int aSplitHit = 0, aSplitZero = 0;
+            if (aLast != null)
+                foreach (var r in aLast.Rows)
+                {
+                    if (r.SplitHits == null) continue;
+                    var aBits = new List<string>();
+                    foreach (var kv in r.SplitHits)
+                    {
+                        int bar = kv.Key.IndexOf('|');
+                        string aWhat = kv.Key.Substring(0, bar) == SCP_SculptSplit.RenderKey ? "render " : "";
+                        aBits.Add("色 " + kv.Key.Substring(bar + 1).Replace("=", " → " + aWhat) + " " + kv.Value.ToString("N0", CultureInfo.InvariantCulture) + " 格" + (kv.Value == 0 ? " ⚠ 沒抓到" : ""));
+                        aSplitHit += kv.Value; if (kv.Value == 0) aSplitZero++;
+                    }
+                    c.Report.Append("照顏色分材質 `").Append(r.Path).Append("`：").Append(string.Join("、", aBits)).Append('\n');
+                }
+            c.Result.AddValue("vxk_split_voxels", aSplitHit.ToString(CultureInfo.InvariantCulture));
+            c.Result.AddValue("vxk_split_zero", aSplitZero.ToString(CultureInfo.InvariantCulture));
+            if (aLast != null && aLast.SplitDeclared) c.Report.Append("檔頭 materials.colorHard = false：有關聯宣告了 split_material ⇒ 遊戲不再照 36／146 猜鐵\n");
         }
         c.Result.AddOutput(aPath);
         return Finish(c, 0, "✓ export vxk " + aEx.VoxelCount + " voxels" + (aRigJ != null ? "｜繩 " + aRigJ["ropes"].Count + "、帆 " + aRigJ["sails"].Count + (aRigJ["models"].Exists ? "、模型 " + aRigJ["models"].Count + "（網格 " + aRigJ["meshes"].Count + " 份）" : "") : "")

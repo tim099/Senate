@@ -105,6 +105,14 @@ public sealed partial class Cmd_Sculpture
                 aOrder.Add((it.Part, it.Name));
             }
             if (SCP_SculptMeta.Merge(aCopy, it.Meta) is string aBad) return Blocked(c, 2, aWhere + s_MetaPartName[it.Part] + " `" + it.Name + "` 的 " + aBad + "；未寫入");
+            // 照顏色分材質（Tim 2026-12-21；SCP_SculptSplit）：寫的時候就驗 ⇒ 組裝、匯出不會撞到寫錯的規則
+            foreach (string sk in new[] { SCP_SculptSplit.MaterialKey, SCP_SculptSplit.RenderKey })
+            {
+                if (!aCopy.TryGetValue(sk, out var sv)) continue;
+                if (it.Part != "link") return Blocked(c, 2, aWhere + "`" + sk + "` 只寫在關聯（part=link）上 —— 它照組裝時這條關聯底下的顏色分材質；未寫入");
+                if (!sv.IsString) return Blocked(c, 2, aWhere + "關聯 `" + it.Name + "` 的 `" + sk + "` 要是字串（例 \"36,146=iron*0.5+oak*0.5; 87=glass\"）；未寫入");
+                if (SCP_SculptSplit.Parse(sk, sv.AsString(), out _) is string aSplitBad) return Blocked(c, 2, aWhere + "關聯 `" + it.Name + "` 的 meta " + aSplitBad + "；未寫入");
+            }
         }
 
         // ③ 有變的才套、才記；檔有變才存

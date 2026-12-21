@@ -1,7 +1,7 @@
 ---
 title: 造船：材質 —— 鐵甲、銅皮、混合材質、平滑與反光、窗的玻璃
 description: 全船預設材質、關聯的 material、外部模型的 material 只管反光、平滑渲染、金屬部件一覽、混合材質（薄板、鐵加木）、重量帳、玻璃
-last_updated: 2026-10-26（從 Sculpture_Shipbuilding 拆出來，內文照搬、§ 編號照舊；Tim 2026-10-26「把造船流程的一些細節拆成獨立文件 按步驟建造到那一步才去讀取對應細節」）
+last_updated: 2026-12-21（照顏色分材質 split_material／split_render）；2026-10-26（從 Sculpture_Shipbuilding 拆出來，內文照搬、§ 編號照舊；Tim 2026-10-26「把造船流程的一些細節拆成獨立文件 按步驟建造到那一步才去讀取對應細節」）
 target_audience: [AI_Agent]
 related:
   - Ship_Steps.md | Ship_Steps | 造船步驟表：每一步讀哪幾份
@@ -45,6 +45,16 @@ related:
     算法：網格還原成格子 → 同一套 surface nets → 模型的三角形；擺法轉了非直角 z 角的（角度烤進頂點）會先轉回軸對齊再做。做不出來 ⇒ 照方塊畫、匯入檢查報 ⚠ 模型平滑。
     只改畫面（佔格、碰撞、戰局照原本的網格）；匯入檢查「模型的材質反光」那一行接「平滑網格 N 件」。
     ⚠ 平滑會把薄的東西變圓：至少 2 格厚（同平滑面）；細的浮雕（紋章的花瓣）會變成圓鼓的一片 —— 要留稜角就寫 `render=voxel`。雕刻觀測頁、CLI view 還不畫模型的平滑與反光。⚠ 雕刻觀測頁、CLI view 還不畫模型的 material（只畫關聯的平滑面）。
+- **照顏色分材質（`split_material`／`split_render`；Tim 2026-12-21：「子模組可以指定任意色為指定材質（例如鐵混木 混空氣）而非固定色就是固定材質」「split 在匯出流程做」）**——
+  同一件子作品裡只有某幾個顏色是鐵（或玻璃、銅），不用真的 `work sub=split` 把格子搬出去：在那條**關聯**的 meta 寫規則，組裝（匯出、CLI view、觀測頁）時照顏色分。作品的格子一格都不動（只改 meta ⇒ 不限作者，`meta_log` 留痕）。
+  - **寫法**：`work sub=meta part=link name=<關聯名> meta={"split_material":"36,146=iron*0.5+oak*0.5; 87=glass"}`。分號隔開；等號前是 RGB332 色號（1–255，逗號隔開），等號後是材質（混合寫法同下面「薄的金屬板」）。`split_render` 同一套、值是 `smooth`／`voxel`。
+  - **比的顏色**：這一層看到的顏色 —— 內層、這條關聯自己的 recolor 都換完之後（例：這條 `recolor=36:50`，規則要寫 50）。
+  - **優先順序**（同 material 的「最近的那一層贏」）：底下的關聯自己寫了（material、或它的 split 規則抓到）＞ 這一層的 split 規則 ＞ 這一層的 `material` ＞ 上一層。⇒ 上一層的規則只蓋得過「繼承來的」，蓋不過底下明寫的。
+  - **宣告**：任何一條關聯寫了 `split_material`（含只寫 `none`）⇒ 匯出檔頭 `materials.colorHard = false`：遊戲（Blocksail `world/hsail_core.js`）不再照 36／146 一律當鐵灰（×3.5、不會燒）。⇒ 一艘船的鐵件逐件標好之後，在任一條關聯寫 `split_material`（沒有要分的就寫 `none`），黑漆的 36 就回到它自己的木頭。
+    沒宣告的雕刻船照舊照顏色猜鐵（2026-12-21 量：約 50 艘有 36 卻沒標鐵，舊憲法號黑舷 8.3%、貢多拉 54% 都被當成鐵）。
+  - **讀數**：匯出印「照顏色分材質 `路徑`：色 36 → iron*0.5+oak*0.5 1,234 格…」，抓到 0 格的打 ⚠ 沒抓到（色號寫錯、或整條被底下明寫的蓋掉）；`vxk_split_voxels`、`vxk_split_zero`。寫錯（色號不在 1–255、比例加起來 > 1、第一個成分是 air、同一色號兩次、render 不是 smooth｜voxel、值不是字串、寫在模型或帆上）⇒ 寫 meta 時就擋下、未寫入。
+  - 觀測頁有規則的子作品逐格判平滑與反光（同組裝器）；造船室有同一套（Blockyard「照顏色分材質」，部件:色區=材質）。
+
 - **材質 ID 一律英文小寫**（`oak`、`pine`、`teak`、`tidewood`、`bamboo`（竹稈的竹壁；整根空心竹稈寫成 `bamboo*<實心比例>`，例帆竹筏 `bamboo*0.55`）、`iron`、`copper_sheath`、`boiler`、`glass`…；木頭可以分），參數（防禦、比重、易燃）在遊戲那側的材質表（`config/game.json` 的 `materials`，後台可以加、可以改），跨船共用 ⇒ 造船這側只寫 ID。寫了材質表沒有的 ID ⇒ 遊戲照全船預設、匯入檢查報 ⚠。
   - **潮木 `tidewood`**（奇幻木材，Tim 2026-10-27；設定見 Blocksail `WORLD_LORE.md` §3.4.1）：比重 0.5、硬度 1.3、易燃 0.3 —— 比橡木（0.7／1／0.5）輕將近三成又硬。給「設計吃水不能動、橡木空船就比水線重」的船用。
     第一艘：夜隼號，遊戲那側 `ships[].material: "tidewood"`（整艘的全船預設換掉，作品不動）⇒ 空載 75.6 → 56.1 噸、壓艙空間 −6.4 → 13 噸、載重 10 噸，吃水仍 1.5 m（`admin.py disp`）。只在遊戲那份材質表；作品的關聯要寫 `material=tidewood` 時再加進 `Sculpture/materials.json`。
