@@ -682,6 +682,13 @@ public sealed class Cmd_Bank : ServerDelegateCmd
         aResult.AddValue("balance", aBal.ToString());
         // ⚠ 冪等要是**機器讀得到的值**，不只是一句話：呼叫端要分得出「扣了」與「本來就扣過了」。
         aResult.AddValue("duplicate", aPost.Duplicate ? "1" : "0");
+        if (aPost.Dedup is { } aLook)
+        {
+            // 判重清單有沒有生效要看得見：`dedup_files_read` 平時是個位數，跳到上萬＝又在整本重讀。
+            aResult.Lines.Add($"  判重：帳本 {aLook.LedgerFiles} 檔，清單答了 {aLook.FromIndex}、現讀 {aLook.FilesRead}");
+            if (aLook.Note.Length > 0) aResult.Lines.Add("  ⚠ " + aLook.Note);
+            aResult.AddValue("dedup_files_read", aLook.FilesRead.ToString());
+        }
         return aResult;
     }
 

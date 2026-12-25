@@ -31,6 +31,7 @@ target_audience: [AI_Agent, Tools_Maintainer]
 
 - `credit`／`debit` **必填 `kind`（為什麼）、`ref`（指回現場：commit sha／seq／單號）、`caller`（誰動的）**；缺一就擋。
 - `idem_key`：同一個鍵重送回既有那一筆，⛔ 不會扣第二次 —— 呼叫端可能重試的地方一律帶。
+  - 判重走 `Bank/idem_index/` 的逐檔清單，只讀清單上還沒有的帳本檔。清單是本機衍生物（不進版控）：刪掉會自動重抄，⛔ 不要手改。
 - `open` 帶 `amount>0` ＝ 憑空發種子 ⇒ 要 `confirm=1` ＋ `caller`。
 - `close` 必填 `reason`。
 
@@ -54,4 +55,5 @@ A 扣 N、B 增 N，兩腳共用一個 `tx_id`；收款腳失敗時回捲轉出�
 - 每次輸出都會註明「這是新銀行，不是舊 `Treasury/`」—— 兩本帳長期並存，「我有多少錢」有兩個答案。
 - 帳號不存在 ⇒ 說查無此帳戶，⛔ 不印 0（「沒錢」與「沒這個帳戶」不可同形）。
 - `closing_list`：「有結帳檔」與「暖啟動用得上」是兩件事 —— 鏈驗不過時後者是 null。
+- `credit`／`debit` 帶 `idem_key` 時會印「判重：帳本 N 檔，清單答了 M、現讀 K」（🔢 `dedup_files_read`）。平時 K 是個位數；跳到上萬 ＝ 清單沒了，正在重抄（只有那一次慢）。後面跟著 ⚠ 的那句是原因。
 - 對帳與健檢不在這支：事實差集走 `bank-reconcile`，綁定健檢走 `bank-audit`。

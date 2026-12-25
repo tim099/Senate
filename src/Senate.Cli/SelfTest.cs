@@ -382,6 +382,7 @@ public static partial class SelfTest
         One(nameof(BankIdRules), "bank", BankIdRules),
         One(nameof(BankAccountCleanRoom), "bank", BankAccountCleanRoom),
         One(nameof(BankLedgerConcurrentDebit), "bank", BankLedgerConcurrentDebit),
+        One(nameof(BankIdemIndexCleanRoom), "bank", BankIdemIndexCleanRoom, iImportant: true),
         One(nameof(JsonExtensionDataRoundTrip), "bank", JsonExtensionDataRoundTrip),
         One(nameof(VoucherDeadBatchRetention), "bank", VoucherDeadBatchRetention),
         One(nameof(ReconcileLineUnmeasurableNotClean), "bank", ReconcileLineUnmeasurableNotClean),
@@ -4863,6 +4864,101 @@ public static partial class SelfTest
             return new CheckRow(aName, aReading, aOk ? CheckResult.Pass : CheckResult.Fail);
         }
         catch (Exception e) { return new CheckRow(aName, "例外：" + e.Message, CheckResult.Fail); }
+        finally { try { if (Directory.Exists(aTmp)) Directory.Delete(aTmp, true); } catch { /* 清不掉不影響判定 */ } }
+    }
+
+    // ===========================================================
+    // 區塊職責：判重清單（TASK-1844）—— 清單怎麼壞，答案都要跟整本重讀一樣，而且不會重複發錢。
+    // 物理意義：清單的失效樣子只准是「多讀幾檔」，⛔ 不准是「查不到」（那等於再發一次薪水）。
+    //          每一種壞法都用**同一把尺**比：逐個鍵問清單、再問整本重讀，兩邊的 entry id 要一致。
+    // ===========================================================
+    static CheckRow BankIdemIndexCleanRoom()
+    {
+        const string aName = "銀行判重清單：不見／截斷／變 NUL／帳本檔被改或刪／寫不進去 ⇒ 答案同整本重讀，且不重複發錢";
+        string aTmp = Path.Combine(Path.GetTempPath(), "senate_bankidem_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(aTmp);
+            SCP_BankAccounts.TryOpen(aTmp, "probe", "", "selftest", out _, out _);
+            SCP_BankAccounts.TryOpen(aTmp, "other", "", "selftest", out _, out _);
+            const int N = 12;
+            for (int i = 0; i < N; i++)
+                SCP_BankLedger.Credit(aTmp, i % 3 == 0 ? "other" : "probe", 1, "selftest_seed", iIdempotencyKey: "k-" + i);
+            SCP_BankLedger.Debit(aTmp, "probe", 1, "selftest_seed", iIdempotencyKey: "k-1");      // 同鍵、不同收付別
+            SCP_BankLedger.Credit(aTmp, "probe", 1, "selftest_seed");                             // 沒帶鍵
+            SCP_BankLedger.Credit(aTmp, "probe", 1, "selftest_seed", iIdempotencyKey: "tab\tkey"); // 進不了清單的鍵
+
+            string aLedger = Path.Combine(aTmp, "ledger");
+            string aIndex = SCP_BankIdemIndex.IndexPath(aTmp);
+            int Files() => Directory.GetFiles(aLedger, "*.json", SearchOption.AllDirectories).Length;
+            var aKeys = new List<string> { "ghost", "tab\tkey", "K-1" };
+            for (int i = 0; i < N; i++) aKeys.Add("k-" + i);
+
+            int aAsked = 0;
+            var aBad = new List<string>();
+            int Warm() { SCP_BankIdemIndex.Find(aTmp, SCP_BankEntryType.Credit, "probe", "ghost", out SCP_BankIdemLookup l); return l.FilesRead; }
+            void Same(string iCase)
+            {
+                foreach (string k in aKeys)
+                    foreach (string a in new[] { "probe", "other" })
+                        foreach (SCP_BankEntryType t in new[] { SCP_BankEntryType.Credit, SCP_BankEntryType.Debit })
+                        {
+                            string x = SCP_BankIdemIndex.Find(aTmp, t, a, k, out _)?.Id ?? "-";
+                            string y = SCP_BankLedger.FindByFullScan(aTmp, t, a, k, out _)?.Id ?? "-";
+                            aAsked++;
+                            if (x != y) aBad.Add($"{iCase}/{t}/{a}/{k}：清單 {x}、重讀 {y}");
+                        }
+                // 重送一筆既有的 ⇒ 帳本檔數不准變（⛔ 用檔名列舉，不信回傳的 Duplicate）
+                int aBefore = Files();
+                SCP_BankPostResult r = SCP_BankLedger.Credit(aTmp, "probe", 1, "selftest_dup", iIdempotencyKey: "k-5");
+                if (!r.Ok || !r.Duplicate || Files() != aBefore) aBad.Add($"{iCase}：重送 k-5 又發了一次");
+            }
+
+            Same("正常");
+            int aWarmRead = Warm();                       // 只剩那個進不了清單的檔
+            SCP_BankPostResult aNew = SCP_BankLedger.Credit(aTmp, "probe", 1, "selftest_seed", iIdempotencyKey: "fresh");
+            int aNewRead = Warm();                        // 多一個新檔 ⇒ 多讀一檔
+            int aAfterRead = Warm();
+
+            File.Delete(aIndex); Same("清單不見"); Warm();
+            byte[] aAll = File.ReadAllBytes(aIndex);
+            File.WriteAllBytes(aIndex, aAll[..(aAll.Length * 2 / 3)]); Same("清單截斷");
+            Warm(); int aHealed = Warm();                 // 半行後面接著追加，也要能補回來
+            Array.Clear(aAll, aAll.Length / 3, aAll.Length / 3); File.WriteAllBytes(aIndex, aAll); Same("清單中段變 NUL");
+
+            // 帳本檔被改（大小、時間會變）與被刪
+            string Of(string iKey) => Array.Find(Directory.GetFiles(aLedger, "*.json", SearchOption.AllDirectories), f => File.ReadAllText(f).Contains($"\"{iKey}\"") && f.EndsWith("__credit.json"))!;
+            Warm();
+            string aEdit = Of("k-7"); File.WriteAllText(aEdit, File.ReadAllText(aEdit).Replace("k-7", "k-7-changed")); 
+            // ⚠ 新鍵要**第一個**問：先問舊鍵的話，回讀原檔會抓到不符、整份丟掉重抄，後面就都對了 —— 大小／時間那道檢查拿掉也不會紅。
+            aKeys.Insert(0, "k-7-changed");
+            Same("帳本檔被改"); File.Delete(Of("k-8")); Same("帳本檔被刪");
+
+            // 同樣大小、時間也改回去 ⇒ 只有回讀原檔抓得到；抓到就整份丟掉
+            Warm();
+            string aLie = Of("k-10"); DateTime aWhen = File.GetLastWriteTimeUtc(aLie);
+            File.WriteAllText(aLie, File.ReadAllText(aLie).Replace("k-10", "k-99")); File.SetLastWriteTimeUtc(aLie, aWhen);
+            SCP_BankEntry? aLied = SCP_BankIdemIndex.Find(aTmp, SCP_BankEntryType.Credit, "probe", "k-10", out SCP_BankIdemLookup aLieLook);
+            bool aCaught = aLied == null && aLieLook.Note.Length > 0 && !File.Exists(aIndex);
+            aKeys.Add("k-99"); Same("清單與原檔不符");
+
+            // 清單寫不進去（位子被一個同名的檔佔住）⇒ 照樣入帳、照樣判重、說得出原因
+            Directory.Delete(Path.GetDirectoryName(aIndex)!, true);
+            File.WriteAllText(Path.GetDirectoryName(aIndex)!, "x");
+            Same("清單寫不進去");
+            SCP_BankPostResult aStill = SCP_BankLedger.Credit(aTmp, "probe", 1, "selftest_seed", iIdempotencyKey: "no-index");
+            bool aSays = aStill.Ok && !aStill.Duplicate && aStill.Dedup != null && aStill.Dedup.Note.Length > 0;
+
+            bool aReads = aWarmRead == 1 && aNew.Ok && !aNew.Duplicate && aNewRead == 2 && aAfterRead == 1 && aHealed == 1;
+            bool aOk = aBad.Count == 0 && aReads && aCaught && aSays;
+            string aReading =
+                $"逐鍵比對 {aAsked} 次（清單 vs 整本重讀）：{(aBad.Count == 0 ? "全部相同、重送都沒有再發錢" : $"**{aBad.Count} 處不同**：{string.Join("；", aBad.GetRange(0, Math.Min(3, aBad.Count)))}")}"
+                + $"；現讀檔數：暖 {aWarmRead}（期望 1 ＝ 進不了清單的那一檔）／多一筆新的 {aNewRead}（期望 2）／再問 {aAfterRead}（期望 1）／截斷後補回 {aHealed}（期望 1）"
+                + $"；清單說謊：{(aCaught ? "回讀抓到、整份丟掉" : "**沒抓到**")}"
+                + $"；寫不進去：{(aSays ? "照樣入帳並說出原因" : "**沒入帳或沒出聲**")}";
+            return new CheckRow(aName, aReading, aOk ? CheckResult.Pass : CheckResult.Fail);
+        }
+        catch (Exception e) { return new CheckRow(aName, "例外：" + e, CheckResult.Fail); }
         finally { try { if (Directory.Exists(aTmp)) Directory.Delete(aTmp, true); } catch { /* 清不掉不影響判定 */ } }
     }
 
