@@ -1389,11 +1389,21 @@ public static partial class SelfTest
         var aUnknownRec = new SCP.Core.Proc.SCP_ProcessRecord { Pid = 0, ProcessName = "senate" };         // 沒有 pid 可問
 
         var aStatus = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aAliveRec);
-        var aReused = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aReusedRec);
-        var aReused2 = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aReusedByTimeRec);
-        var aDead = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aDeadRec);
+        var aReused = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aReusedRec, true);
+        var aReused2 = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aReusedByTimeRec, true);
+        var aDead = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aDeadRec, true);
         var aUnknown = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aUnknownRec);
         var aNull = SCP.Core.Proc.SCP_ProcessRegistry.Validate(null);
+
+        // 看不到整台機器時（容器式沙盒）：查不到／對不上都不准說它死了，只准說不知道；看得到的本人照樣是 Alive。
+        // 🩸 2026-12-28：Codex 沙盒裡的 senate 把活著的 Server 判成 Dead，清理時刪掉它的登記檔。
+        var aBlindDead = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aDeadRec, false);
+        var aBlindReused = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aReusedRec, false);
+        var aBlindAlive = SCP.Core.Proc.SCP_ProcessRegistry.Validate(aAliveRec, false);
+        bool aSees = SCP.Core.Proc.SCP_ProcessRegistry.CanSeeHostProcesses();
+        bool aBlind = aBlindDead == SCP.Core.Proc.SCP_ProcessStatus.Unknown
+                      && aBlindReused == SCP.Core.Proc.SCP_ProcessStatus.Unknown
+                      && aBlindAlive == SCP.Core.Proc.SCP_ProcessStatus.Alive;
 
         bool aClass = aStatus == SCP.Core.Proc.SCP_ProcessStatus.Alive
                       && aReused == SCP.Core.Proc.SCP_ProcessStatus.PidReused
@@ -1410,9 +1420,10 @@ public static partial class SelfTest
             SCP.Core.Proc.SCP_ProcessRegistry.StatusText(SCP.Core.Proc.SCP_ProcessStatus.Unknown),
         };
         bool aDistinct = aTexts.TrueForAll(t => !string.IsNullOrWhiteSpace(t)) && aTexts.Distinct(StringComparer.Ordinal).Count() == 4;
-        bool aOk = aClass && aDistinct;
+        bool aOk = aClass && aDistinct && aBlind;
         return new CheckRow("process 四態分類",
-            $"本行程三欄吻合⇒Alive={aStatus}／換名字⇒{aReused}／啟動時間差 3 小時⇒{aReused2}／不存在的 pid⇒{aDead}／pid=0⇒{aUnknown}／null⇒{aNull}／四種說明字互不相同={aDistinct}",
+            $"本行程三欄吻合⇒Alive={aStatus}／換名字⇒{aReused}／啟動時間差 3 小時⇒{aReused2}／不存在的 pid⇒{aDead}／pid=0⇒{aUnknown}／null⇒{aNull}／四種說明字互不相同={aDistinct}"
+            + $"／看不到整台機器時：不存在的 pid⇒{aBlindDead}、換名字⇒{aBlindReused}、本人⇒{aBlindAlive}（本次看得到整台機器={aSees}）",
             aOk ? CheckResult.Pass : CheckResult.Fail);
     }
 

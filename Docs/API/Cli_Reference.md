@@ -455,7 +455,7 @@ Server 端回報失敗 ⇒ exit 1（`delegate_failure = cmd_failed`），Server 
 
 | 子指令 | 做什麼 | exit |
 |---|---|---|
-| `start` | 前景常駐。自我登記進 `SCP_ProcessRegistry`（tag `senate_server`），每 0.5 秒覆寫心跳檔。**已有一顆 Alive 就拒絕**（兩顆 Server ＝ 兩個寫入者），身分驗不出來的也拒絕 | 0 正常退出／1 已有或驗不出／70 登記不了 |
+| `start` | 前景常駐。自我登記進 `SCP_ProcessRegistry`（tag `senate_server`），登記檔被刪掉時 5 秒內自己補回；每 0.5 秒覆寫心跳檔。**已有一顆 Alive 就拒絕**（兩顆 Server ＝ 兩個寫入者），身分驗不出來的也拒絕 | 0 正常退出／1 已有或驗不出／70 登記不了 |
 | `stop` | 寫停止請求檔請它自退；5 秒等不到才 `KillRegistered`（身分複驗過才 kill）。**沒在跑也 exit 0**（冪等，build 腳本每次都先呼叫它） | 0／1 停不掉 |
 | `status` | 三格分開印：registry 身分、心跳新鮮度、**build id 對不對**；活著時再列 Server 根底下每條 lane 的 trigger 狀態與殘量 | 0 活著／3 沒在跑或心跳停了 |
 

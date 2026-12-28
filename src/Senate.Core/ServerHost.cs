@@ -483,6 +483,7 @@ public static class ServerHost
 
         string aExitWhy;
         var aSinceOwnerCheck = Stopwatch.StartNew();
+        var aSinceRegistryCheck = Stopwatch.StartNew();
         int aBeatFails = 0;
         try
         {
@@ -507,6 +508,13 @@ public static class ServerHost
                              + $" ⇒ 讀心跳的一方會判成過期（門檻 {HeartbeatStaleSeconds:0.#} 秒）。最後一次：{aBeatErr}");
                 }
                 if (aCancel) { aExitWhy = "Ctrl+C"; break; }
+                // 登記檔只在啟動時寫一次；被別人刪掉的話整台機器都會說「Server 沒在跑」，直到重啟 ⇒ 自己看著、不見了就補。
+                if (aSinceRegistryCheck.Elapsed.TotalSeconds >= RegistryCheckSeconds)
+                {
+                    aSinceRegistryCheck.Restart();
+                    if (SCP_ProcessRegistry.RestoreIfMissing(aRec))
+                        iErr($"⚠ 登記檔不見了 ⇒ 已補回：{aRec.SourceFile}（有人刪了它；Server 一直都在跑）");
+                }
                 if (aCard != null && aSinceOwnerCheck.Elapsed.TotalSeconds >= OwnerCheckSeconds)
                 {
                     aSinceOwnerCheck.Restart();
@@ -618,6 +626,9 @@ public static class ServerHost
 
     /// <summary>多久重量一次「名片上是不是我」（秒）。⚠ 不是每圈：每圈讀一次資料根上的檔是 2 次 IO／500ms，而名片幾乎不會變。</summary>
     public const double OwnerCheckSeconds = 5.0;
+
+    /// <summary>每隔幾秒看一次自己的登記檔還在不在（見 <see cref="SCP_ProcessRegistry.RestoreIfMissing"/>）。</summary>
+    public const double RegistryCheckSeconds = 5.0;
 
     /// <summary>「名片上是我」的狀態 —— 只在**轉換**時出聲（TASK-0468 驗收：不是名片上那顆時只警告一次）。</summary>
     public sealed class CardOwnerState
