@@ -121,6 +121,9 @@ public static partial class SelfTest
             Directory.CreateDirectory(aMain + "/big"); Commit(aMain, "big/x.txt", "x"); Directory.CreateDirectory(aMain + "/src"); Commit(aMain, "src/s.txt", "s");
             Wt(("op", "open"), ("project", "Game"), ("persona", "probe"), ("topic", "c"), ("sparse", "src"));
             Expect(File.Exists(aTmp + "/Game-wt/probe-c/src/s.txt") && !Directory.Exists(aTmp + "/Game-wt/probe-c/big"), "精簡取出不對");
+            Expect(!File.Exists(aTmp + "/Game-wt/probe-c/ext/kit/k.txt"), "精簡沒列子模組卻取了");
+            Wt(("op", "open"), ("project", "Game"), ("persona", "probe"), ("topic", "d"), ("sparse", "src|ext/kit"));
+            Expect(File.Exists(aTmp + "/Game-wt/probe-d/ext/kit/k.txt") && !Directory.Exists(aTmp + "/Game-wt/probe-d/big"), "精簡列了子模組卻沒取");
             Expect(Directory.Exists(aMain + "/big") && File.Exists(aMain + "/big/x.txt"), "精簡設定傳染到主樹");
             return aFail.Count == 0
                 ? new CheckRow(aName, "15 種不能刪都擋下、檔案一個不少；該收的連分支收掉，主樹與外連資料夾沒動", CheckResult.Pass)
