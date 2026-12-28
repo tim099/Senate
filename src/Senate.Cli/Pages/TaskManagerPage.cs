@@ -2,7 +2,7 @@
 // 物理意義：**讀**走 `SCP_TaskIO`（純讀，磁碟即事實）；**寫**一律走 `cmd task`（入口 → Server `task-write`）——
 //           ⛔ 本頁不直接呼叫 `SCP_TaskStore`：那等於**安靜地**多一個寫入端（同 BankAdminPage 的界線）。
 //           ⇒ 本頁按下去的每一個動作，跟 agent 打 `senate cmd task` 走的是同一條路（閘、時間線、酒館通知都一樣）。
-// 數值影響：讀 ＝ 每次重讀全掃一次 `tasks/*.md`（358 張 2026-09-30）；每 2 秒看一次計數檔與最大檔名，有變才重讀。
+// 數值影響：讀 ＝ 列舉一次 `tasks/*.md`、只讀變過的單（s_Files；「重新讀取」那顆鈕全部重讀）；每 2 秒看一次計數檔與最大檔名，有變才重讀。
 //           寫 ＝ 一次 `cmd task`（背景跑，畫面不卡）；寫完回讀磁碟再畫（判準是回讀，不是回傳字串）。
 //
 // ⚠ 刻意的設計：
@@ -50,6 +50,8 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     string m_DataRoot = "";
     string? m_Error;
     bool m_Loaded;
+    /// <summary>讀過的單（整個 process 一份 ⇒ 關掉頁面再開也不必全部重讀）。拿到的單是共用的，本頁只讀不改。</summary>
+    static readonly SCP_TaskFileCache s_Files = new();
     List<SCP_TaskEntry> m_All = new();
     Dictionary<int, List<string>> m_Blockers = new();
     /// <summary>有效專案（TASK-0618：子單沒標 ⇒ 跟著母單；判準在 SCP_TaskProjects）與每個專案的未關／總數。</summary>
@@ -141,7 +143,7 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
         }
         var aRoot = new SCP_DataRoot(m_DataRoot);
         var aWarn = new List<string>();
-        m_All = SCP_TaskIO.LoadAll(aRoot, aWarn.Add);
+        m_All = SCP_TaskIO.LoadAll(aRoot, aWarn.Add, s_Files);
         m_Eff = SCP_TaskProjects.Effective(m_All);
         linked = SCP_ProjectLinks.All();
         // 主單認法跟收合同一套（Group），只是餵全部的單
@@ -208,7 +210,7 @@ public sealed class TaskManagerPage : SCP_GuiToolPage
     {
         if (iUi.Button(showProjects ? "返回任務" : "專案管理", "tasks/btn/projects")) { showProjects = !showProjects; m_Loaded = false; }
         if (showProjects) return;
-        if (iUi.Button("重新讀取", "tasks/btn/reload")) m_Loaded = false;
+        if (iUi.Button("重新讀取", "tasks/btn/reload")) { s_Files.Clear(); m_Loaded = false; }
         // Open Folder。⚠ 路徑直接取 model —— TopBar 先於 DrawContent 畫，第一次 Reload 前 m_DataRoot 還是空的
         string aRoot = m_Model.AgentCommandsRoot.Value;
         OpenFolderButton(iUi, aRoot.Length > 0 ? SCP_TaskIO.TasksDir(new SCP_DataRoot(aRoot)) : null, "tasks/btn/open-dir");
