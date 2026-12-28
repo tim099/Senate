@@ -20,7 +20,7 @@ button.danger { color: var(--bad); }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: #142028; }
 h1 { font-size: 18px; margin-inline-end: auto; }
 h2 { font-size: 16px; }
-main { max-width: 1400px; margin-inline: auto; padding: 20px 24px 60px; display: grid; gap: 20px; }
+main { max-width: 1400px; margin-inline: auto; padding: 20px 24px 60px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; overflow-wrap: anywhere; }
 .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .muted { color: var(--muted); }
 .panel { border: 1px solid var(--line); border-radius: 11px; background: var(--panel); overflow: hidden; }
@@ -60,7 +60,7 @@ label.check { display: flex; gap: 8px; align-items: start; }
     <span id="sum" class="muted" role="status"></span>
   </div>
   <p id="msg" role="alert" hidden></p>
-  <div id="list" style="display:grid;gap:20px"><p class="muted">讀取中…</p></div>
+  <div id="list" style="display:grid;grid-template-columns:minmax(0,1fr);gap:20px"><p class="muted">讀取中…</p></div>
   <p class="muted">要看別的專案，先連結它：<code>senate cmd project --arg op=link --arg project=名稱 --arg path=資料夾 --arg confirm=1</code></p>
 </main>
 <dialog id="ask"><form method="dialog">
@@ -180,7 +180,7 @@ function remove(w) {
     try {
       const r = await api('/api/close', null, { project: w.project, path: w.path, force_hold: h });
       for (const p of state.projects) p.worktrees = p.worktrees.filter(x => x !== w);
-      w.tr.remove(); total();
+      draw();
       say(['移除了 ' + w.path, ...r.notes.map(n => n.replace(/^· /, ''))].join('。'));
     } catch (e) { w.busy = false; row(w); say(w.name + '：' + e.message, true); }
   };
