@@ -50,6 +50,9 @@ public static class SenateHostPaths
         //   每次問都重讀設定（改了設定不用重開 Server）；設定檔不在 ⇒ 空清單。
         var projects = new SenateProjects(iRepoRoot);
         SCP.Core.Paths.SCP_ProjectLinks.Provider = () => projects.All().Select(p=>p.Link).ToList();
+        // worktree 指令與收場時的自動移除要看哪些 repo：Senate、SCP_Core，加上使用中的綁定專案。
+        SCP.Core.Git.SCP_Worktree.Repos = () => new[] { new KeyValuePair<string, string>("Senate", aRepo), new KeyValuePair<string, string>("SCP_Core", aRepo + "/SCP_Core") }
+            .Concat(projects.All().Where(p => p.State == "active").Select(p => new KeyValuePair<string, string>(p.Name, p.Root))).ToList();
         SCP.Core.Cmd.SCP_Cmd_Skill.ProjectCommand = args => Cmd_Project.Skill(projects,args);
         SCP.Core.Cmd.SCP_Cmd_Doc.ProjectDocs = id => projects.All()
             .Where(p=>p.Id.Equals(id,StringComparison.OrdinalIgnoreCase) && p.Docs.Length>0)
