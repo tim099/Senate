@@ -5,6 +5,11 @@
     <ProjectReference Include="..\Senate.Desktop\Senate.Desktop.csproj" />
   </ItemGroup>
 
+  <!-- `senate web` 的頁面：埋進 exe，不靠旁邊的檔 -->
+  <ItemGroup>
+    <EmbeddedResource Include="web_admin.html" LogicalName="web_admin.html" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
 

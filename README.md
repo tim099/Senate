@@ -341,6 +341,16 @@ senate ui --window
 
 ---
 
+## worktree 與硬碟容量（網頁）
+
+```bash
+senate web
+```
+
+會打開瀏覽器：每個專案有哪些 git worktree、多大、能不能移除與原因，可以按鈕移除已合併的；也能看主樹裡的快取多大。
+**只有這台打得開**，關掉那個終端機（Ctrl+C）就結束。不用另外安裝，也不用先設定：剛裝好就看得到 Senate 自己，
+要看別的專案就先連結：`senate cmd project --arg op=link --arg project=<名稱> --arg path=<資料夾> --arg confirm=1`（那個專案沒有 `.senate/project.json` 的話，先用 `op=init`）。
+
 ## 指令系統（`senate cmd`）
 
 Senate 自己內建的一套指令系統（SCP_CMD）——**沒有佇列、直接跑**：

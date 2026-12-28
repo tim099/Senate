@@ -47,6 +47,7 @@ public static class ServerLaunchAutoStart
             case "server":
             case "sync-window":
             case "pages-check":
+            case "web":   // 看 worktree 用不到 Server；剛 clone、還沒設定也要能開
             case "selftest":
             case "--version": case "-v": case "version":
             case "--help": case "-h": case "help":

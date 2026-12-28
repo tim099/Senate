@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Senate worktree 後台</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: dark; font: 14px/1.5 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; color: #e5edf1; background: #10161b;
+  --muted: #a0b0bb; --line: #314049; --panel: #19232b; --accent: #ffd293; --ok: #80d9bd; --bad: #ff9c8f; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, p { margin: 0; }
+button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 7px; background: #202c35; padding: 5px 10px; }
+button { cursor: pointer; white-space: nowrap; }
+button:hover:not(:disabled) { border-color: #9a845f; background: #303944; }
+button:disabled { opacity: .45; cursor: default; }
+button.danger { color: var(--bad); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: #142028; }
+h1 { font-size: 18px; margin-inline-end: auto; }
+h2 { font-size: 16px; }
+main { max-width: 1400px; margin-inline: auto; padding: 20px 24px 60px; display: grid; gap: 20px; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.muted { color: var(--muted); }
+.panel { border: 1px solid var(--line); border-radius: 11px; background: var(--panel); overflow: hidden; }
+.panel > .head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 12px 16px; }
+.path { font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--muted); overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: start; padding: 9px 16px; border-top: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
+td.num, th.num { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.state { min-width: 260px; }
+td.when { white-space: nowrap; }
+.ok { color: var(--ok); } .bad { color: var(--bad); }
+ul { margin: 0; padding-inline-start: 18px; }
+.empty, .err { padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); }
+.err { color: var(--bad); }
+.child td:first-child { padding-inline-start: 36px; }
+dialog { max-width: 560px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: inherit; padding: 20px; }
+dialog::backdrop { background: #000a; }
+dialog form { display: grid; gap: 14px; }
+dialog .bar { justify-content: end; }
+label.check { display: flex; gap: 8px; align-items: start; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>worktree 後台</h1>
+  <span id="drives" class="muted"></span>
+  <button id="reload">重新整理</button>
+</header>
+<main>
+  <div class="bar">
+    <select id="project" aria-label="專案"><option value="">全部專案</option></select>
+    <select id="show" aria-label="狀態"><option value="">全部狀態</option><option value="ok">可移除</option><option value="no">不能移除</option></select>
+    <input id="find" type="search" placeholder="找名字、分支、負責人" aria-label="搜尋">
+    <span id="sum" class="muted" role="status"></span>
+  </div>
+  <p id="msg" role="alert" hidden></p>
+  <div id="list" style="display:grid;gap:20px"><p class="muted">讀取中…</p></div>
+  <p class="muted">要看別的專案，先連結它：<code>senate cmd project --arg op=link --arg project=名稱 --arg path=資料夾 --arg confirm=1</code></p>
+</main>
+<dialog id="ask"><form method="dialog">
+  <h2>移除這個 worktree？</h2>
+  <p id="ask-path" class="path"></p>
+  <p>資料夾會永久刪除，不進資源回收筒。已合併的內容還在主線，分支會一起刪。</p>
+  <label class="check" id="hold" hidden><input type="checkbox" id="hold-ok"><span id="hold-text"></span></label>
+  <div class="bar"><button value="no" autofocus>取消</button><button value="yes" id="ask-yes" class="danger">移除</button></div>
+</form></dialog>
+<script>
+'use strict';
+const TOKEN = '__TOKEN__', $ = id => document.getElementById(id);
+let state = null, run = 0;
+
+async function api(path, args, body) {
+  const url = path + (args ? '?' + new URLSearchParams(args) : '');
+  let r;
+  try { r = await fetch(url, { method: body ? 'POST' : 'GET', headers: { 'X-Senate-Token': TOKEN }, body: body && JSON.stringify(body) }); }
+  catch { throw new Error('連不上後台，它可能已經關了。重新執行 senate web'); }
+  const d = await r.json();
+  if (!r.ok) throw Object.assign(new Error(d.error), { status: r.status });
+  return d;
+}
+const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null)); return e; };
+const size = b => b == null ? '…' : b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + ' GB' : (b / 2 ** 20).toFixed(b < 2 ** 24 ? 1 : 0) + ' MB';
+const ago = t => { if (!t) return ''; const h = (Date.now() / 1000 - t) / 3600; return h < 1 ? '不到 1 小時前' : h < 48 ? Math.floor(h) + ' 小時前' : Math.floor(h / 24) + ' 天前'; };
+const say = (text, bad) => { $('msg').hidden = !text; $('msg').textContent = text || ''; $('msg').className = bad ? 'bad' : 'ok'; };
+
+// 一次最多 n 件：檢查與量容量都很吃硬碟
+async function pool(items, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) await fn(items[i++]); }));
+}
+
+async function load() {
+  const me = ++run;
+  $('reload').disabled = true;
+  try {
+    const d = await api('/api/list');
+    if (me !== run) return;
+    state = d;
+    $('drives').textContent = d.drives.map(v => `${v.name} 剩 ${size(v.free)}／${size(v.total)}`).join('　');
+    const keep = $('project').value;
+    $('project').replaceChildren(el('option', { value: '', textContent: '全部專案' }), ...d.projects.map(p => el('option', { value: p.name, textContent: p.name })));
+    $('project').value = d.projects.some(p => p.name === keep) ? keep : '';
+    draw();
+    const all = d.projects.flatMap(p => p.worktrees.map(w => Object.assign(w, { project: p.name })));
+    const step = (path, put) => async w => {
+      if (me !== run) return;
+      try { put(w, await api(path, { project: w.project, path: w.path })); }
+      catch (e) { if (path === '/api/check') w.check = { blocks: ['檢查失敗：' + e.message], holds: [] }; else w.sizeError = true; }
+      if (me === run) row(w);
+    };
+    await Promise.all([pool(all, 4, step('/api/check', (w, r) => w.check = r)), pool(all, 2, step('/api/size', (w, r) => w.bytes = r.bytes))]);
+  } catch (e) { say(e.message, true); if (!state) $('list').replaceChildren(); }
+  finally { if (me === run) $('reload').disabled = false; }
+}
+
+const seen = w => {
+  const f = $('find').value.trim().toLowerCase(), s = $('show').value;
+  if (s && (!w.check || (w.check.blocks.length === 0) !== (s === 'ok'))) return false;
+  return !f || [w.path, w.branch, w.persona, w.tasks].some(x => x.toLowerCase().includes(f));
+};
+
+function draw() {
+  $('list').replaceChildren(...state.projects.filter(p => !$('project').value || p.name === $('project').value).map(p => {
+    const body = el('tbody');
+    for (const w of p.worktrees) { w.tr = el('tr'); fill(w); body.append(w.tr); }
+    const cache = el('div'), btn = el('button', { type: 'button', textContent: '看快取容量' });
+    btn.onclick = () => showCache(p, cache, btn);
+    return el('section', { className: 'panel' },
+      el('div', { className: 'head' }, el('h2', { textContent: p.name }), el('span', { className: 'muted', textContent: p.worktrees.length + ' 個 worktree' }), el('span', { className: 'path', textContent: p.root }), p.error ? null : btn),
+      p.error ? el('div', { className: 'err', textContent: p.error }) : null,
+      p.worktrees.length ? el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {},
+        ...['worktree', '負責人', '最後提交'].map(t => el('th', { scope: 'col', textContent: t })), el('th', { scope: 'col', className: 'num', textContent: '大小' }), el('th', { scope: 'col', textContent: '狀態' }), el('th'))), body))
+        : p.error ? null : el('div', { className: 'empty', textContent: '沒有 worktree' }),
+      cache);
+  }));
+  total();
+}
+
+const row = w => { fill(w); total(); };
+function fill(w) {
+  const c = w.check, ok = c && c.blocks.length === 0;
+  const btn = el('button', { type: 'button', className: 'danger', textContent: w.busy ? '移除中…' : '移除', disabled: !ok || !!w.busy });
+  btn.setAttribute('aria-label', '移除 ' + w.path);
+  btn.onclick = () => remove(w);
+  w.tr.replaceChildren(
+    el('td', {}, el('div', { textContent: w.name }), el('div', { className: 'path', textContent: w.path }), el('div', { className: 'path', textContent: w.branch ? '分支 ' + w.branch : '沒有分支' })),
+    el('td', {}, el('div', { textContent: w.persona || '沒登記', className: w.persona ? '' : 'muted' }), w.tasks ? el('div', { className: 'muted', textContent: '單 ' + w.tasks }) : null),
+    el('td', { className: 'when', textContent: c ? ago(c.commit) : '…' }),
+    el('td', { className: 'num', textContent: w.sizeError ? '量不到' : size(w.bytes) }),
+    el('td', { className: 'state' }, !c ? '檢查中…' : ok ? el('span', { className: 'ok', textContent: '可移除' }) : el('ul', {}, ...c.blocks.map(b => el('li', { textContent: b }))),
+      ok && c.holds.length ? el('div', { className: 'muted', textContent: '裡面有產物，先確認抄回主樹了：' + c.holds.join('、') }) : null),
+    el('td', {}, btn));
+  w.tr.hidden = !seen(w);
+}
+
+function total() {
+  const all = state.projects.filter(p => !$('project').value || p.name === $('project').value).flatMap(p => p.worktrees);
+  const ok = all.filter(w => w.check && !w.check.blocks.length), left = all.filter(w => !w.check || (w.bytes == null && !w.sizeError)).length;
+  const sum = l => size(l.reduce((s, w) => s + (w.bytes || 0), 0));
+  $('sum').textContent = `共 ${all.length} 個 ${sum(all)}，可移除 ${ok.length} 個 ${sum(ok)}` + (left ? `（還有 ${left} 個在量）` : '');
+}
+
+function remove(w) {
+  $('ask-path').textContent = w.path;
+  const h = w.check.holds.length > 0;
+  $('hold').hidden = !h; $('hold-ok').checked = false; $('ask-yes').disabled = h;
+  $('hold-text').textContent = '我確認過，這裡的產物已經抄回主樹：' + w.check.holds.join('、');
+  $('hold-ok').onchange = () => $('ask-yes').disabled = !$('hold-ok').checked;
+  $('ask').returnValue = '';
+  $('ask').showModal();
+  $('ask').onclose = async () => {
+    if ($('ask').returnValue !== 'yes') return;
+    w.busy = true; say(''); row(w);
+    try {
+      const r = await api('/api/close', null, { project: w.project, path: w.path, force_hold: h });
+      for (const p of state.projects) p.worktrees = p.worktrees.filter(x => x !== w);
+      w.tr.remove(); total();
+      say(['移除了 ' + w.path, ...r.notes.map(n => n.replace(/^· /, ''))].join('。'));
+    } catch (e) { w.busy = false; row(w); say(w.name + '：' + e.message, true); }
+  };
+}
+
+async function showCache(p, box, btn) {
+  btn.disabled = true; btn.textContent = '量容量中…';
+  try {
+    const { rows } = await api('/api/cache', { project: p.name });
+    const top = rows.filter(r => r.dir.endsWith('/')).sort((a, b) => b.bytes - a.bytes);
+    box.replaceChildren(el('div', { className: 'empty', textContent: `主樹裡不進版控的資料夾，共 ${size(top.reduce((s, r) => s + r.bytes, 0))}。這裡只看，不能刪。` }),
+      el('div', { className: 'scroll' }, el('table', {}, el('tbody', {}, ...top.flatMap(t => [t, ...rows.filter(r => r !== t && r.dir.startsWith(t.dir)).sort((a, b) => b.bytes - a.bytes)]).map(r =>
+        el('tr', { className: r.dir.endsWith('/') ? '' : 'child' }, el('td', { textContent: r.dir }), el('td', { className: 'num', textContent: size(r.bytes) })))))));
+    btn.textContent = '重新量快取';
+  } catch (e) { say(p.name + '：' + e.message, true); btn.textContent = '看快取容量'; }
+  btn.disabled = false;
+}
+
+$('reload').onclick = () => { say(''); load(); };
+$('project').onchange = draw;
+$('show').onchange = $('find').oninput = () => { for (const p of state?.projects || []) for (const w of p.worktrees) if (w.tr) w.tr.hidden = !seen(w); };
+load();
+</script>
+</body>
+</html>

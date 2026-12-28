@@ -214,6 +214,7 @@ public static class Program
                 "submodule" => CmdSubmodule(aRepoRoot, iArgs),
                 "cmd" => CmdScp(aRepoRoot, iArgs),      // SCP_CMD（直接呼叫 C#）
                 "selftest" => CmdSelfTest(aRepoRoot, iArgs),
+                "web" => CmdWeb(aRepoRoot, iArgs),       // 本機網頁後台：worktree 與快取容量
                 "pages-check" => CmdPagesCheck(aRepoRoot),   // TASK-0276：page key 撞名在 build 階段就要紅
                 "server" => ServerCommand.Run(aRepoRoot, iArgs),   // 常駐 Server 生命週期（TASK-0102；前景、永駐、手動啟動）
                 // ⚠ `--version` 是**第一個會被打**的字（TASK-0138），而它原本回「認不得的指令」
@@ -277,6 +278,22 @@ public static class Program
     {
         try { foreach (string aLine in ServerLaunchAutoStart.EnsureOnLaunch(iRepoRoot)) Console.Error.WriteLine(aLine); }
         catch (Exception e) { Console.Error.WriteLine("⚠ 啟動時拉起 Server 丟例外（" + e.GetType().Name + "：" + e.Message + "）⇒ 沒有拉，本指令照常執行"); }
+    }
+
+    static int CmdWeb(string iRepoRoot, string[] iArgs)
+    {
+        int? aPort = null;
+        int i = Array.IndexOf(iArgs, "--port");
+        if (i >= 0)
+        {
+            if (i + 1 >= iArgs.Length || !int.TryParse(iArgs[i + 1], out int p) || p is < 1024 or > 65535)
+            {
+                Console.Error.WriteLine("✗ --port 要給 1024～65535 的數字");
+                return 2;
+            }
+            aPort = p;
+        }
+        return WebAdmin.Run(iRepoRoot, aPort, Array.IndexOf(iArgs, "--no-open") < 0);
     }
 
     // ── senate init ───────────────────────────────────────────
@@ -1356,6 +1373,7 @@ public static class Program
         // TASK-0276：不吃任何旗標。⚠ 仍要登記 —— 不在表上的子命令會被旗標閘先擋，
         //   而那個訊息讀起來像「設計上沒這個能力」，不像漏登記。
         ["pages-check"] = new string[0],
+        ["web"] = new[] { "--port", "--no-open" },
         // TASK-0244：`--id <serverId>` 選哪一顆；`--all` 只給 `stop`（build 腳本用）。
         // ⚠ 不加進這張表的話，旗標閘會在 `ServerCommand` 看到它之前就 exit 2 ——
         //   而那個錯誤訊息逐字是「這支子命令**不吃任何旗標**」，
@@ -1370,7 +1388,7 @@ public static class Program
     {
         "--screenshot", "--soak", "--click", "--set", "--toggle", "--fold", "--page",
         "--width", "--scale", "--size", "--win-size", "--branch", "--only", "--set-branch", "--root",
-        "--arg", "--arg-file", "--id",
+        "--arg", "--arg-file", "--id", "--port",
     };
 
     // 別的 client 有、這顆沒有的旗標 —— 照著舊文件打的人會撞到，所以直接指出對應寫法。
@@ -1813,6 +1831,9 @@ public static class Program
                    （TASK-0214）：同一棵樹只有一個產生者 ⇒ 不會有「文字說有、窗上沒有」。
                    窗沒在跑 ⇒ **exit 3 並印怎麼開窗**，⛔ 不會自動改用 CLI 自己畫一次。
                 --local           顯式改用 CLI 自己畫的那一棵（headless／CI）—— 輸出開頭會說明它**不是**窗上的畫面
+              web                 worktree 與快取容量的網頁後台（只有這台打得開；不拉常駐 Server）
+                --port <n>        指定埠（不給 ＝ 從 8797 起找一個空的）
+                --no-open         不自動打開瀏覽器
               ui --window         開原生視窗（ImGui）—— 同一份頁面碼，換一個 renderer
                 --page <key>      開窗直接停在某一頁 —— 給截圖驗收用。⚠ **key 清單不寫在這裡**（寫死的那一行會在加頁時安靜過期）：
                                 打錯 key 會 exit 2 並把目錄裡的現有 key 全部印出來
