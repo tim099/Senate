@@ -36,6 +36,8 @@ public static partial class SelfTest
             File.WriteAllText(aMain + "/.senate/worktree.json", "{\"hold\":[\"cache/started.json\"]}");
             File.WriteAllText(aMain + "/.gitignore", "cache/\n");
             Git(aMain, "submodule", "add", aSubSrc, "ext/kit"); Git(aMain, "add", "-A"); Git(aMain, "commit", "-m", "first");
+            // 別台剛 clone 的樣子：主樹的子模組不在任何分支上
+            Git(aMain + "/ext/kit", "checkout", "--detach"); Commit(aMain + "/ext/kit", "detached.txt", "1"); Git(aMain, "commit", "-am", "bump");
 
             SCP_Worktree.Repos = () => new[] { new KeyValuePair<string, string>("Game", aMain) };
             var aRunning = new List<SCP_WorktreeProc> { new(1, 0, "other", "other.exe " + aTmp + "/Game-wt/probe-a-longer") };

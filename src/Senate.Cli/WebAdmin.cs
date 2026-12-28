@@ -2,7 +2,7 @@
 // 物理意義：判斷全部問 SCP_Worktree（跟 `cmd worktree`、收場自動移除同一套），本檔只負責送到瀏覽器。
 //           repo 清單來自宿主設定（Senate、SCP_Core、綁定的專案）⇒ clone 到別台不用改任何路徑。
 // 數值影響：讀取端零寫入；唯一會動硬碟的是 POST /api/close（移除一個 worktree，先過完整檢查）。
-// ⛔ 只聽 localhost。別的網頁也碰不到：Host 不對就拒絕；要動東西的請求必須帶本次啟動才有的 token。
+// ⛔ 只給這台用：來源位址不是本機就拒絕。別的網頁也碰不到：Host 不對就拒絕；要動東西的請求必須帶本次啟動才有的 token。
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
@@ -39,16 +39,15 @@ public sealed class WebAdmin
         // 沒指定埠 ⇒ 被占就往後找；指定了就只用那一個
         for (int p = iPort ?? DefaultPort, end = iPort ?? DefaultPort + 20; p <= end; p++)
         {
-            if (Alive(p, iRepoRoot))
-            {
-                Console.WriteLine($"✓ 已經開著了：http://localhost:{p}/");
-                if (iOpen) OpenBrowser($"http://localhost:{p}/");
-                return 0;
-            }
             var t = new HttpListener();
             t.Prefixes.Add($"http://localhost:{p}/");
             try { t.Start(); l = t; w.m_Port = p; break; }
             catch (HttpListenerException) { t.Close(); }
+            // 被占了：如果就是這個 repo 的後台，打開它就好
+            if (!Alive(p, iRepoRoot)) continue;
+            Console.WriteLine($"✓ 已經開著了：http://localhost:{p}/");
+            if (iOpen) OpenBrowser($"http://localhost:{p}/");
+            return 0;
         }
         if (l == null)
         {
@@ -95,7 +94,8 @@ public sealed class WebAdmin
             string body = "";
             if (q.HasEntityBody && q.ContentLength64 is > 0 and < 65536)
                 using (var r = new StreamReader(q.InputStream, Encoding.UTF8)) body = r.ReadToEnd();
-            Reply o = Handle(q.HttpMethod, q.UserHostName ?? "", q.Url!.AbsolutePath, k => q.QueryString[k] ?? "", q.Headers["X-Senate-Token"] ?? "", body);
+            // Windows 的監聽開在所有網路介面上、只用 Host 分流 ⇒ 別台偽造 Host 也進得來 ⇒ 來源位址一定要是本機
+            Reply o = !IPAddress.IsLoopback(q.RemoteEndPoint.Address) ? Error(403, "只接受這台電腦") : Handle(q.HttpMethod, q.UserHostName ?? "", q.Url!.AbsolutePath, k => q.QueryString[k] ?? "", q.Headers["X-Senate-Token"] ?? "", body);
             byte[] b = Encoding.UTF8.GetBytes(o.Body);
             c.Response.StatusCode = o.Status;
             c.Response.ContentType = o.Type + "; charset=utf-8";

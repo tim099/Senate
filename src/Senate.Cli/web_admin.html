@@ -32,7 +32,7 @@ th, td { text-align: start; padding: 9px 16px; border-top: 1px solid var(--line)
 th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: nowrap; }
 td.num, th.num { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 td.state { min-width: 260px; }
-td.when { white-space: nowrap; }
+.when { white-space: nowrap; }
 .ok { color: var(--ok); } .bad { color: var(--bad); }
 ul { margin: 0; padding-inline-start: 18px; }
 .empty, .err { padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); }
@@ -150,7 +150,7 @@ function fill(w) {
   btn.onclick = () => remove(w);
   w.tr.replaceChildren(
     el('td', {}, el('div', { textContent: w.name }), el('div', { className: 'path', textContent: w.path }), el('div', { className: 'path', textContent: w.branch ? '分支 ' + w.branch : '沒有分支' })),
-    el('td', {}, el('div', { textContent: w.persona || '沒登記', className: w.persona ? '' : 'muted' }), w.tasks ? el('div', { className: 'muted', textContent: '單 ' + w.tasks }) : null),
+    el('td', {}, el('div', { textContent: w.persona || '沒登記', className: w.persona ? 'when' : 'when muted' }), w.tasks ? el('div', { className: 'muted', textContent: '單 ' + w.tasks }) : null),
     el('td', { className: 'when', textContent: c ? ago(c.commit) : '…' }),
     el('td', { className: 'num', textContent: w.sizeError ? '量不到' : size(w.bytes) }),
     el('td', { className: 'state' }, !c ? '檢查中…' : ok ? el('span', { className: 'ok', textContent: '可移除' }) : el('ul', {}, ...c.blocks.map(b => el('li', { textContent: b }))),
